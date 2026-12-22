@@ -66,7 +66,7 @@ references or credentials. Company access audit records remain a separate trail 
 
 ## Initiating request capture
 
-When a request is routed through `brc_route_request`, Red captures only the
+When a request is routed through the internal `brc_route_request` tool, which public callers do not use, Red captures only the
 natural-language instruction passed as `message`. It does not receive the full
 ChatGPT, Claude or Mistral conversation transcript.
 
