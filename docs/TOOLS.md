@@ -40,7 +40,7 @@ src/
 ├── index.ts                       Local stdio entry point
 ├── remote.ts                      Hosted HTTP entry (/mcp, and /mcp/copilot for the Copilot connector)
 ├── server.ts                      MCP server factory and stdio singleton
-├── register_all_tools.ts          Central tool registration + routing + write-confirmation wrapping
+├── register_all_tools.ts          Central tool registration + preview and write-confirmation wrapping
 ├── shared.ts                      BRC HTTP client, session-scoped connections, audit log, helpers
 ├── read_connection_metadata.ts    Connection status metadata on tool responses (presentation hints)
 ├── auth/
@@ -53,7 +53,7 @@ src/
 │   ├── memory_connection_store.ts In-process connection store
 │   └── cosmos_connection_store.ts Optional shared Cosmos DB connection store
 ├── telemetry/                     Usage telemetry identity, platform detection, and company access audit records
-├── routing/                       Request classification and short-lived routeToken handling
+├── routing/                       Internal request classification
 ├── config/
 │   ├── server_config.ts           Deployment skill gating (BRC_ALLOW_* flags)
 │   ├── mcp_config.ts              MCP server instructions and connection-safety rules
@@ -70,7 +70,7 @@ src/
 └── tools/
     ├── general/                   Generic list/get/create/update/delete/batch + payload builders
     ├── setup/                     Company context, setup config, readiness, deployment policy, processing settings
-    ├── routing/                   brc_route_request registration
+    ├── routing/                   Internal brc_route_request registration; not public
     ├── sales-emails/              Quotes, sales invoices, sales entries, credit notes, sales reps, email
     ├── purchases/                 Purchases and suppliers
     ├── bank-payments/             Bank accounts, payments, cash payments, cash receipts
@@ -93,13 +93,14 @@ src/
 - **`src/remote.ts`** — Streamable HTTP server. Each new MCP session gets its own server instance, tool registration, and isolated session state.
 - **`src/server.ts`** — `createBrcMcpServer()` factory holding shared server metadata (name, version, instructions).
 - **`src/register_all_tools.ts`** — The single registration list used by both entry points. It wraps `server.tool(...)` so that:
-  - tools whose skill group is disabled are **skipped** (not registered with the MCP client), and
-  - transactional tools receive `routeToken` schema/description wrapping, and
-  - write tools receive preview-before-posting/confirmation handling and the appropriate confirmation schema fields.
+  - tools whose skill group is disabled are **skipped** (not registered with the MCP client),
+  - `brc_route_request` is kept internal and is not registered for public callers,
+  - `routeToken` is removed from public tool inputs, and
+  - write tools receive preview-before-posting/confirmation handling and the appropriate confirmation schema fields. A write first returns a preview, and posts only when the user confirms that same preview.
 - **`src/shared.ts`** — The Big Red Cloud HTTP client (`brcFetch`, JSON request helpers), session-scoped connection storage, the session audit log, list/response helpers, and user-facing status wording.
 - **`src/config/server_config.ts`** — Classifies each tool into a skill group and decides whether it is enabled, based on the `BRC_ALLOW_*` flags.
 - **`src/config/mcp_config.ts`** — Server instructions, connection-safety rules, help-answer presentation rules, and routing guidance.
-- **`src/routing/`** — Intent classification helpers and opaque short-lived `routeToken` issuance/validation (`route-token.ts`).
+- **`src/routing/`** — Internal request classification. Internal `routeToken` issuance and validation still exist in `route-token.ts`; public callers do not receive or send those tokens.
 - **`src/read_connection_metadata.ts`** — Adds `connectionStatus`, `assistantInstruction`, and `presentationHint` to enriched tool responses in hosted HTTP mode. Hosted `/mcp` does not use `connectionRef`.
 - **`src/auth/connection_presentation.ts`** — `formatCredentialTtlForUser()`, confirm/list customer messages, and developer-detail presentation helpers.
 - **`src/auth/credential_validation.ts`** — Validates each API key with the same class of BRC read access as live tools (`GET /v1/customers?page=1&pageSize=1`, plus financial year). Failed keys are not stored.
@@ -110,7 +111,7 @@ src/
 - **`src/brc-edu/help/`** — Unified search across Freshdesk articles, customer documentation, recorded webinars, and upcoming webinars.
 - **`src/brc-edu/freshdesk/`** — Freshdesk article processing, screenshot metadata, signed public image links, and help-answer formatting.
 - **`src/tools/edu/help_resources_tools.ts`** — Registers `brc_red_help`, `brc_find_help_resources`, and `brc_get_help_resource_details`. These read-only tools do not read accounting records. On hosted `/mcp` they need a connected and verified RED session. Local stdio help does not require a company connection. Copilot help requires Microsoft sign-in and does not require a connected company.
-- **`src/tools/routing/route_request_tools.ts`** — Registers `brc_route_request`.
+- **`src/tools/routing/route_request_tools.ts`** — Registers the internal `brc_route_request` tool. Public registration skips it, so callers do not use it.
 - **`src/config/red_public_base_url.ts`** — Resolves the public base URL used when generating screenshot links.
 
 ---
@@ -216,7 +217,7 @@ Most write tools (skill groups update/delete/batch) use the shared write-confirm
 1. First call without `confirmWrite: true` returns `confirmation_required` and a payload preview.
 2. The assistant shows a plain-English preview in chat and waits for an explicit later-message yes.
 3. Retry with `confirmWrite: true` only after that confirmation.
-4. For tools whose schema exposes `confirmCounterpartyExplicit`, that field must also be true when a customer or supplier is required. Cash-receipt **updates** do not expose or require this extra flag: reassignment requires both `customerId` and `acCode` verified for the same customer in the selected company, route authorization, preview and explicit `confirmWrite` before PUT. Note-only updates preserve the existing customer. The flag must not be inserted inside `updates`/`payload`. Cash-receipt customer-ledger create/batch workflows retain their separate counterparty confirmation requirement; analysed receipts retain their existing exemption.
+4. For tools whose schema exposes `confirmCounterpartyExplicit`, that field must also be true when a customer or supplier is required. Cash-receipt **updates** do not expose or require this extra flag: reassignment requires both `customerId` and `acCode` verified for the same customer in the selected company, a matching preview and explicit `confirmWrite` before PUT. Note-only updates preserve the existing customer. The flag must not be inserted inside `updates`/`payload`. Cash-receipt customer-ledger create/batch workflows retain their separate counterparty confirmation requirement; analysed receipts retain their existing exemption.
 
 Special cases:
 
@@ -224,9 +225,9 @@ Special cases:
 | ----- | ------------------ | ----- |
 | Most create/update/delete/batch tools | `confirmWrite` | Shared preview wrapper |
 | Document tools that require a counterparty | also `confirmCounterpartyExplicit` | Sales/purchase/cash/payment creates and matching batches |
-| `brc_create_bank_account` | `confirmCreate` | Own preview/confirm path (still requires `routeToken`) |
+| `brc_create_bank_account` | `confirmCreate` | Own preview/confirm path. A write first returns a preview, and posts only when the user confirms that same preview. |
 | `brc_send_sales_invoice_email`, `brc_send_quote_email`, `brc_send_email_statement` | `confirmSend` | Email preview; not the shared `confirmWrite` wrapper |
-| `brc_process_vat_category_rates` | `confirmProcess` | Still behind write-confirmation wrapping / routing as classified |
+| `brc_process_vat_category_rates` | `confirmProcess` | Still behind write-confirmation wrapping. Internal request classification still applies. |
 | `brc_clear_audit_log` | `confirmClear` | Own confirmation; not `confirmWrite`. Nothing is cleared until `confirmClear=true` |
 | `brc_generate_support_report` | none | Read-only diagnostic; does not write to Big Red Cloud |
 
@@ -484,7 +485,7 @@ Cash receipt create/update/batch read the company's VAT-on-Cash-Receipt (VOCR) s
 
 ### Batch tools (write)
 
-Batch tools use `PUT /v1/{resource}/batch` with normalised item payloads and apply the same safety checks as the single-record tools. They require `routeToken` and `confirmWrite` (and counterparty confirmation where applicable).
+Batch tools use `PUT /v1/{resource}/batch` with normalised item payloads and apply the same safety checks as the single-record tools. A write first returns a preview, and posts only when the user confirms that same preview with `confirmWrite` (and counterparty confirmation where applicable). Public inputs do not include `routeToken`.
 
 | MCP tool | Base path |
 | -------- | --------- |
@@ -505,9 +506,9 @@ Batch tools use `PUT /v1/{resource}/batch` with normalised item payloads and app
 
 | MCP tool | Kind | Confirmation |
 | -------- | ---- | ------------ |
-| `brc_send_sales_invoice_email` | email | `confirmSend` + `routeToken` |
-| `brc_send_quote_email` | email | `confirmSend` + `routeToken` |
-| `brc_send_email_statement` | email | `confirmSend` + `routeToken` |
+| `brc_send_sales_invoice_email` | email | Preview, then `confirmSend` for that same preview |
+| `brc_send_quote_email` | email | Preview, then `confirmSend` for that same preview |
+| `brc_send_email_statement` | email | Preview, then `confirmSend` for that same preview |
 
 Endpoints are under `/v1/email/...` and depend on tenant email configuration. They may be omitted from the MCP tool list when `BRC_ALLOW_EMAIL_SKILLS` is false.
 
@@ -525,7 +526,7 @@ Read-only lookups are not treated as completed changes and are not recorded as w
 
 - One report covers one currently connected company. Several companies require separate reports.
 - The report includes the company-scoped chronological activity recorded by Red and distinguishes successful and failed attempted writes.
-- It may include the routed initiating request when Red received one via `brc_route_request`. Red does not receive or reproduce the full host chat transcript.
+- Internally, it may include a routed initiating request when Red received one through the internal `brc_route_request` path. Public callers do not call that tool. Red does not receive or reproduce the full host chat transcript.
 - If no routed instruction was available, the report uses an action summary and does not invent a request.
 - It includes usage-telemetry correlation identifiers where available (`telemetryConnectionSessionId`, `telemetryClientId`). It may also include MCP/session or connection diagnostic identifiers when available. Company access audit records are a separate trail linked to a signed-in account.
 - It excludes secrets, credentials, API keys, tokens, authorisation headers and connection references.
@@ -645,8 +646,8 @@ The public repository includes the route, token validation, and image presentati
 Key implementation files:
 
 - `src/tools/edu/help_resources_tools.ts` — MCP help-tool registration
-- `src/tools/routing/route_request_tools.ts` — request-routing tool registration
-- `src/routing/` — classification and `routeToken` helpers
+- `src/tools/routing/route_request_tools.ts` — internal request-routing tool registration; not registered for public callers
+- `src/routing/` — internal request classification. Internal `routeToken` helpers remain; public tool inputs do not include `routeToken`.
 - `src/brc-edu/help/unified-help-search.ts` — combined help-source ranking
 - `src/brc-edu/help/help-resource-details.ts` — detailed resource responses
 - `src/brc-edu/help/help-answer-layout.ts` — help answer structure

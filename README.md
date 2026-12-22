@@ -35,7 +35,7 @@ By open-sourcing Red, we hope to encourage trust, community contributions, and w
 - Validation of company connection credentials on the connection page (single-company form or multi-company CSV upload)
 - Hosted `/mcp` RED OAuth with PKCE, Microsoft work or school sign-in, or a one-time email code
 - Per-assistant company approval in the browser, plus an AI connection challenge on hosted `/mcp`
-- Request routing for transactional work — action tools expect a short-lived `routeToken` from the router before create/update/delete/batch/email workflows proceed
+- Preview before posting — a write first returns a preview, and posts only when the user confirms that same preview
 - Privacy-safe operational usage telemetry (platform, environment, tool name, connected-company count), separate from company access audit records — see [docs/TELEMETRY.md](docs/TELEMETRY.md)
 - Company readiness check (`brc_company_readiness_check`) for connected companies
 - Read-only Big Red Cloud lookups
@@ -63,9 +63,8 @@ Red is designed so that AI-driven access to accounting data stays controlled and
 - **Credential invalidation.** Only confirmed authentication failures clear a stored company credential. Endpoint, validation, permission, timeout, and server failures are not treated as an expired API key.
 - **User-facing presentation.** Session IDs and other MCP diagnostics stay in tool results for the client. Assistants must not show internal connection metadata to normal users unless the user explicitly asks for technical details. Hosted `/mcp` does not use `connectionRef`.
 - **Configurable session duration.** How long connections last is controlled by `BRC_API_KEY_TTL_MINUTES`. User-facing wording (connection page, getting-started text, connection status) is derived from that value — not hardcoded.
-- **Request routing for writes.** Create, update, delete, batch, and email tools require a valid short-lived `routeToken` issued by the request router for the matching workflow. A route token is not permission to post — preview and confirmation still apply.
 - **Explicit confirmation for writes.** Create, update, delete, and batch actions require an explicit confirmation flag after a preview before posting has been shown. Email tools require an explicit send confirmation after an email preview.
-- **Preview before posting.** The first call to a write tool returns a payload preview rather than performing the action. Nothing is written to Big Red Cloud until you confirm.
+- **Preview before posting.** The first call to a write tool returns a payload preview rather than performing the action. Nothing is written to Big Red Cloud until you confirm that same preview.
 - **Read and write are separated.** Read-only lookups are clearly distinct from actions that change data.
 - **Audit log.** Writes made through the MCP session are recorded in a session audit log; read-only lookups are not treated as completed changes. Activity is scoped to currently connected companies. A downloadable support diagnostic can be generated for one connected company at a time; generating it is read-only and does not write to Big Red Cloud.
 - **Deployment flags.** Update, delete, email, batch, and operator/dev tools can each be disabled per deployment. Disabled skill groups are **not registered** with the MCP client for that process, so those tools are hidden rather than callable.
@@ -99,16 +98,16 @@ Red has two hosted MCP interfaces, each with its own tool registry.
 | Microsoft 365 Copilot | `https://red.bigredcloud.com/mcp/copilot` | Separate read-only accounting facade, plus help and company-management navigation |
 
 
-Local stdio (`src/index.ts`, `node build/index.js`) uses the same full registry as `/mcp`. Hosted HTTP is `src/remote.ts`. `/mcp` registers that full registry and keeps request routing, `routeToken` checks, and preview-before-posting confirmation on protected writes. `/mcp/copilot` registers only its own read-only facade. It does not register accounting create, update or delete tools.
+Local stdio (`src/index.ts`, `node build/index.js`) uses the same full registry as `/mcp`. Hosted HTTP is `src/remote.ts`. `/mcp` registers that full registry. A write first returns a preview, and posts only when the user confirms that same preview. `/mcp/copilot` registers only its own read-only facade. It does not register accounting create, update or delete tools.
 
 
 Key shared modules:
 
 - `src/server.ts` — MCP server factory and stdio singleton
-- `src/register_all_tools.ts` — central tool registration; skips tools whose skill group is disabled, and wraps write tools with routing and preview-before-posting/confirmation handling
+- `src/register_all_tools.ts` — central tool registration; skips tools whose skill group is disabled, keeps `brc_route_request` unregistered for public callers, strips `routeToken` from public tool inputs, and wraps write tools with preview-before-posting/confirmation handling
 - `src/config/server_config.ts` — deployment skill gating driven by the `BRC_ALLOW_*` flags
 - `src/config/mcp_config.ts` — MCP server instructions, connection-safety rules, and help-answer rules
-- `src/routing/` — request classification and short-lived `routeToken` issuance/validation for transactional tools
+- `src/routing/` — internal request classification
 - `src/shared.ts` — Big Red Cloud HTTP client, connection handling, audit log, and helpers
 - `src/read_connection_metadata.ts` — connection status metadata echoed on tool responses
 - `src/auth/connection_presentation.ts` — user-facing TTL wording and assistant presentation hints
@@ -119,7 +118,7 @@ Key shared modules:
 - `src/brc-edu/` — Freshdesk articles, customer documentation, webinar indexes, screenshots, and unified help search
 - `src/edu/` — shared help-resource loading, enrichment, workbook parsing, and storage configuration
 - `src/tools/edu/` — read-only help tools
-- `src/tools/routing/` — request-routing tool registration
+- `src/tools/routing/` — internal request-routing tool; not registered for public callers
 
 Domain logic lives under `src/tools/`, with generic create/update/delete/list/batch helpers in `src/tools/general/`.
 
@@ -168,8 +167,9 @@ Hosted HTTP server:
 
 ```bash
 npm run start
-# Serves the MCP endpoint at http://localhost:3000/mcp
 ```
+
+Hosted `/mcp` needs `RED_MCP_OAUTH_RESOURCE` set to an exact `https://<host>/mcp` address. Without that setting, `/mcp` returns 401. For local use, run the stdio server instead.
 
 Local stdio server:
 
@@ -177,7 +177,7 @@ Local stdio server:
 npm run start:local
 ```
 
-Opening the HTTP endpoint in a browser without an MCP session returns an error — that is expected.
+Opening the hosted HTTP endpoint in a browser without an MCP session returns an error — that is expected.
 
 ### Microsoft Copilot (optional)
 
@@ -221,17 +221,7 @@ For the hosted Big Red Cloud Red service, customers should use:
 }
 ```
 
-Hosted HTTP (local development):
-
-```json
-{
-  "mcpServers": {
-    "red-mcp-server": {
-      "url": "http://localhost:3000/mcp"
-    }
-  }
-}
-```
+Hosted `/mcp` is for HTTPS deployments. Set `RED_MCP_OAUTH_RESOURCE` to the exact `https://<host>/mcp` address. Without that setting, `/mcp` returns 401. For local use, run the stdio server instead.
 
 ---
 
@@ -389,6 +379,7 @@ Help-resource indexes are supplied by the deployment operator. The repository in
 
 ## Known limitations
 
+- Claude may get read-only access when it first connects to hosted `/mcp`. See the known issue in [releases/2.0.0.md](releases/2.0.0.md) for how to get write access.
 - Some features depend on how the company is configured in Big Red Cloud.
 - Email sending and some bank write operations may require additional tenant configuration and may be disabled by deployment flags.
 - Generated-reference behaviour can depend on Big Red Cloud tenant settings, and some generated-document endpoints may apply the tenant's current transaction date. A date outside the current financial year is a warning, not an automatic refusal; the Big Red Cloud response is authoritative.
