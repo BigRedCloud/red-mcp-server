@@ -75,6 +75,7 @@ function clonePending(pending: PendingEntry): PendingConnectionRecord {
     expiresAt: pending.expiresAt,
     used: pending.used,
     confirmationCode: pending.confirmationCode,
+    claimSessionId: pending.claimSessionId,
   };
 }
 
@@ -121,6 +122,7 @@ export class MemoryConnectionStore implements ConnectionStore {
     code?: string;
     connectionId: string;
     expiresAt: number;
+    claimSessionId?: string;
   }): Promise<void> {
     cleanupExpiredPendingConnections();
 
@@ -130,6 +132,7 @@ export class MemoryConnectionStore implements ConnectionStore {
       connectToken,
       code: connectToken,
       connectionId: args.connectionId,
+      claimSessionId: args.claimSessionId,
       createdAt: Date.now(),
       expiresAt: args.expiresAt,
       used: false,
@@ -259,6 +262,7 @@ export class MemoryConnectionStore implements ConnectionStore {
     }
 
     pending.confirmationCode = confirm;
+    pending.expiresAt = Math.min(pending.expiresAt, Date.now() + 10 * 60_000);
     confirmationCodeIndex.set(confirm, token);
     return clonePending(pending);
   }
@@ -266,8 +270,11 @@ export class MemoryConnectionStore implements ConnectionStore {
   async consumeConfirmationCode(
     confirmationCode: string
   ): Promise<PendingConnectionRecord | null> {
-    const pending = await this.getConnectionByConfirmationCode(confirmationCode);
-    if (!pending) return null;
+    cleanupExpiredPendingConnections();
+    const code = confirmationCode.trim();
+    const connectToken = confirmationCodeIndex.get(code);
+    const pending = connectToken ? pendingConnections.get(connectToken) : undefined;
+    if (!pending || pending.confirmationCode !== code || !pending.used) return null;
 
     confirmationCodeIndex.delete(pending.confirmationCode!);
     pendingConnections.delete(pending.connectToken);

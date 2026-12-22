@@ -9,6 +9,77 @@ import {
   unwrapPayload,
 } from "./payloads_tools.js";
 
+test("cash receipt explicit details survive every create mode and VAT setting", () => {
+  for (const vatOnCashEnabled of [true, false]) {
+    for (const mode of [
+      { customerId: 123, acCode: "CUST", ledger: 250 },
+      { analysisCategoryId: 123, accountCode: "CR01" },
+      { acEntries: [{ analysisCategoryId: 123, accountCode: "CR01", value: 250 }] },
+    ]) {
+      for (const detailCollection of [["C-0004SK242KYDBIGR IP", "£250"], []]) {
+        const input = unwrapPayload({ note: "outer", payload: {
+          ...mode, total: 250, note: "Viking Arms Limited", description: "description",
+          detailCollection,
+        } });
+        assert.deepEqual(buildCashReceiptPayload(input, { vatOnCashEnabled }).detailCollection, detailCollection);
+      }
+    }
+  }
+});
+
+test("cash receipt absent details default from description, details, then note", () => {
+  for (const mode of [{}, { acEntries: [{ accountCode: "CR01", value: 250 }] }]) {
+    for (const [text, expected] of [
+      [{ description: "Description", details: "Details", note: "Note" }, "Description"],
+      [{ details: "Details", note: "Note" }, "Details"],
+      [{ note: "Note" }, "Note"],
+      [{}, "Cash receipt"],
+    ] as const) {
+      assert.deepEqual(buildCashReceiptPayload({ ...mode, ...text, total: 250 }).detailCollection, [expected]);
+    }
+  }
+});
+
+test("cash receipt update preserves details and unrequested monetary fields", () => {
+  const current = {
+    id: 123, timestamp: "AAAA=", note: "Before", total: 250, ledger: 250,
+    discount: 5, unallocated: 100, totalNet: 200, totalVAT: 50,
+    detailCollection: ["Bank reference", "£250"], acEntries: [], vatEntries: [],
+  };
+  for (const updates of [
+    { note: "After" }, { total: 300 }, { detailCollection: ["New bank reference", "£300"] },
+    { note: "After", detailCollection: [] },
+  ]) {
+    for (const vatOnCashEnabled of [true, false]) {
+      const result = mergeCashReceiptUpdateFromCurrent(
+        buildCashReceiptPayload({ ...current, ...updates }, { vatOnCashEnabled }), current, updates,
+      );
+      assert.deepEqual(result.detailCollection, "detailCollection" in updates ? updates.detailCollection : current.detailCollection);
+      for (const key of ["ledger", "discount", "unallocated", "totalNet", "totalVAT", "timestamp"] as const) {
+        assert.equal(result[key], current[key]);
+      }
+    }
+  }
+});
+
+test("cash receipt rejects unsupported reference and invalid details before building", () => {
+  for (const reference of ["C-bank", "", null]) {
+    assert.throws(() => buildCashReceiptPayload({ total: 250, reference }), /Use detailCollection/);
+  }
+  for (const detailCollection of [null, "line", [123]]) {
+    assert.throws(() => buildCashReceiptPayload({ total: 250, detailCollection }), /array of strings/);
+  }
+  assert.equal("reference" in buildCashReceiptPayload({ total: 250 }), false);
+});
+
+test("cash receipt update merge never coerces invalid ledgers to zero", () => {
+  for (const ledger of [null, false, "250", "invalid", NaN, Infinity, -Infinity, {}, []]) {
+    assert.throws(() => mergeCashReceiptUpdateFromCurrent(
+      { id: 123, ledger: 0 }, { id: 123, ledger: 250 }, { ledger },
+    ), /ledger must be a finite number/);
+  }
+});
+
 test("cash receipt keeps flat analysis when VAT on cash receipts is disabled", () => {
   const payload = buildCashReceiptPayload(
     {
@@ -28,7 +99,6 @@ test("cash receipt keeps flat analysis when VAT on cash receipts is disabled", (
     entryDate: "2026-08-24",
     procDate: "2026-08-24",
     total: 123,
-    reference: "",
     customFields: [],
     discount: 0,
     unallocated: 0,
@@ -276,7 +346,6 @@ test("cash receipt note-only update merge preserves VAT monetary and allocation 
     vatTypeId: 1,
     totalNet: 10,
     totalVAT: 2.3,
-    reference: "REF-1",
     vatEntries: [
       {
         vatRateId: 1596277,
@@ -323,7 +392,7 @@ test("cash receipt note-only update merge preserves VAT monetary and allocation 
   assert.equal(result.vatTypeId, 1);
   assert.equal(result.totalNet, 10);
   assert.equal(result.totalVAT, 2.3);
-  assert.equal(result.reference, "REF-1");
+  assert.equal("reference" in result, false);
   assert.deepEqual(result.vatEntries, current.vatEntries);
   assert.deepEqual(result.acEntries, current.acEntries);
 });

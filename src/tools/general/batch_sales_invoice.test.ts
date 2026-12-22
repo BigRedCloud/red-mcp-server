@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 
 import { wrapWriteToolHandler } from "../../guards/write_confirmation.js";
 import { summarizeBatchResponse } from "./crud_tools.js";
@@ -60,10 +61,35 @@ test("one-item sales invoice batch schema exposes the full nested invoice contra
   assert.equal(parsed.success, true);
 });
 
+test("batch wrapper rejects unsupported wrapper and nested fields", () => {
+  const parsed = salesInvoiceBatchItemSchema.safeParse({
+    opCode: 1,
+    confirmCrAnalysisCategory: true,
+    item: { ...invoice, futureBrcInvoiceField: "preserved" },
+  });
+  assert.equal(parsed.success, false);
+  assert.equal(salesInvoiceBatchItemSchema.safeParse({ opCode: 2, item: invoice }).success, false);
+  const unsupported = salesInvoiceBatchItemSchema.safeParse({ opCode: 1, item: invoice, arbitraryWrapperField: "unsupported" });
+  assert.equal(unsupported.success, false);
+
+  const itemSchema = z.toJSONSchema(salesInvoiceBatchItemSchema, { target: "draft-7" }) as {
+    additionalProperties?: boolean | Record<string, unknown>;
+    properties?: Record<string, { additionalProperties?: boolean | Record<string, unknown> }>;
+  };
+  assert.equal(itemSchema.additionalProperties, false);
+  assert.equal(itemSchema.properties?.item?.additionalProperties, false);
+  const arraySchema = z.toJSONSchema(z.array(salesInvoiceBatchItemSchema).min(1).max(20), { target: "draft-7" }) as {
+    maxItems?: number;
+    items?: { additionalProperties?: boolean | Record<string, unknown> };
+  };
+  assert.equal(arraySchema.maxItems, 20);
+  assert.equal(arraySchema.items?.additionalProperties, false);
+});
+
 test("batch sales invoice preserves the documented full invoice payload", () => {
   const normalized = normalizeBatchItems(
     "/v1/salesInvoices",
-    [{ opCode: 1, item: invoice }],
+    [{ opCode: 1, item: { ...invoice, futureBrcInvoiceField: "preserved" } }],
   );
 
   assert.equal(normalized.length, 1);
@@ -82,6 +108,7 @@ test("batch sales invoice preserves the documented full invoice payload", () => 
   assert.equal(analysis.accountCode, "SA02");
   assert.equal(analysis.analysisCategoryId, 4393839);
   assert.equal(analysis.value, 110);
+  assert.equal(payloadSent.futureBrcInvoiceField, "preserved");
   assert.equal(payloadSent.totalNet, 110);
   assert.equal(payloadSent.totalVAT, 25.3);
   assert.equal(payloadSent.total, 135.3);

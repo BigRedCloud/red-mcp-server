@@ -1,6 +1,6 @@
 import { buildTelemetryCustomDimensions, getRedTelemetryContext, } from "../telemetry/identity.js";
 import { resolveRedTelemetryEnvironment } from "../telemetry/platform.js";
-const REQUEST_CAPTURE_LIMITATION = "Red records the instruction passed to request routing (the user's original accounting request). Red does not receive the full chat transcript. If no routed instruction was available for an action, a generated action summary is shown instead — nothing is invented.";
+const REQUEST_CAPTURE_LIMITATION = "Red records the instruction passed to request routing. Confirmed writes distinguish the tool approval, any confirmation wording received through routing, and the originating intent. Red does not receive the full chat transcript and does not invent missing confirmation wording.";
 function sanitizeFilenamePart(value) {
     const cleaned = value
         .replace(/[^A-Za-z0-9._-]+/g, "-")

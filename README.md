@@ -2,7 +2,7 @@
 
 Red is an open-source [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that connects AI assistants and MCP clients to [Big Red Cloud](https://www.bigredcloud.com) accounting data through a set of controlled MCP tools.
 
-Supported customer platforms today are **ChatGPT**, **Claude**, **Mistral (**[Vibe](https://chat.mistral.ai/chat)), and **Microsoft 365 Copilot**. Copilot uses a Microsoft federated connector at `/mcp/copilot`. Because of current Microsoft federated connector limitations, that connector is read-only for now. Create, update and delete tools on Copilot are expected to follow when Microsoft supports them. ChatGPT, Claude and Mistral use `/mcp`, which already includes those write tools where the deployment enables them. Other MCP clients may work technically, but they are not treated as officially supported platforms. Red uses platform detection only for anonymous operational telemetry (see [Privacy-safe telemetry](#privacy-safe-telemetry)).
+Supported customer platforms today are **ChatGPT**, **Claude**, **Mistral (**[Vibe](https://chat.mistral.ai/chat)), and **Microsoft 365 Copilot**. Copilot uses a Microsoft federated connector at `/mcp/copilot` and signs in with Microsoft Entra. Because of current Microsoft federated connector limitations, that connector is read-only for now. Create, update and delete tools on Copilot are expected to follow when Microsoft supports them. ChatGPT, Claude and Mistral use hosted `/mcp`, which uses RED OAuth and already includes those write tools where the deployment enables them. Other MCP clients may work technically, but they are not treated as officially supported platforms. Red uses platform detection only for operational usage telemetry (see [Privacy-safe telemetry](#privacy-safe-telemetry)).
 
 Instead of calling the Big Red Cloud REST API directly, users work in plain language. The server translates requests into structured API calls and applies safety checks around anything that changes data.
 
@@ -11,7 +11,7 @@ With Red, a connected user can:
 - **Review** Big Red Cloud data with read-only lookups (customers, suppliers, products, invoices, quotes, nominal reports, and more).
 - **Review before posting** — see a plain-English preview of new or changed records before anything is written to Big Red Cloud.
 - **Create, update, delete, batch, or email** records only after explicit confirmation (and only when those capabilities are enabled for the deployment).
-- **Ask Big Red Cloud how-to and training questions** — Red answers using official support articles, customer documentation, screenshots, and webinar resources. These help tools do not require a connected company.
+- **Ask Big Red Cloud how-to and training questions** — Red answers using official support articles, customer documentation, screenshots, and webinar resources. On the hosted Big Red Cloud service, and on self-hosted deployments that turn verification on, help tools on `/mcp` need a connected and verified RED session. Local stdio help tools do not require a company connection. Copilot help requires Microsoft sign-in and does not require a connected company.
 
 ---
 
@@ -31,12 +31,12 @@ By open-sourcing Red, we hope to encourage trust, community contributions, and w
 
 ## Features
 
-- Secure company connection flow (one-time connection page; no credentials in chat)
-- Pre-confirm validation of company connection credentials on the connection page (single-company form or multi-company CSV upload)
-- Partial connection results — invalid keys are rejected before confirm and reported in `failedCompanies`
-- Hosted HTTP `connectionRef` / `activeConnectionRef` so MCP clients can silently reuse a confirmed connection across supported session changes; kept in tool JSON, not shown to end users
+- Secure company connection flow (browser page; no credentials in chat)
+- Validation of company connection credentials on the connection page (single-company form or multi-company CSV upload)
+- Hosted `/mcp` RED OAuth with PKCE, Microsoft work or school sign-in, or a one-time email code
+- Per-assistant company approval in the browser, plus an AI connection challenge on hosted `/mcp`
 - Request routing for transactional work — action tools expect a short-lived `routeToken` from the router before create/update/delete/batch/email workflows proceed
-- Privacy-safe anonymous operational telemetry (platform, environment, tool name, connected-company count) — see [docs/TELEMETRY.md](docs/TELEMETRY.md)
+- Privacy-safe operational usage telemetry (platform, environment, tool name, connected-company count), separate from company access audit records — see [docs/TELEMETRY.md](docs/TELEMETRY.md)
 - Company readiness check (`brc_company_readiness_check`) for connected companies
 - Read-only Big Red Cloud lookups
 - Customer, supplier, product, sales rep, VAT, and analysis category tools
@@ -45,7 +45,7 @@ By open-sourcing Red, we hope to encourage trust, community contributions, and w
 - VAT and transaction safety checks
 - Sales invoice safeguards, including multi-line generated-reference validation, Gross Price Entry `priceBasis` handling, Sales VAT category validation, placeholder product ID blocking, and related preflight checks
 - Session audit log of writes made through the MCP session, plus a downloadable support diagnostic for one connected company
-- Official Big Red Cloud help answers from Freshdesk articles, customer documentation, screenshots, and webinars — no company connection required
+- Official Big Red Cloud help answers from Freshdesk articles, customer documentation, screenshots, and webinars
 - Local stdio and hosted HTTP transports
 
 ---
@@ -58,10 +58,10 @@ Red is designed so that AI-driven access to accounting data stays controlled and
 
 - **No credentials in the repository.** Company connection credentials and secrets are never committed. Configuration is supplied at runtime through environment variables.
 - **No credentials in chat.** Company connection credentials must not be pasted into chat. Companies are connected through the secure Red connection page, where credentials are entered directly — not in the chat window.
-- **Two connection models.** On `https://red.bigredcloud.com/mcp`, a connected company stays available for about the configured session duration and is held in session memory (or an optional shared connection store in hosted deployments). Where supported, that flow can reuse `connectionRef` / `activeConnectionRef` across MCP session changes. On `https://red.bigredcloud.com/mcp/copilot`, companies are linked to the verified Microsoft user who connected them. Those Microsoft-owned connections are separate from anonymous or session connections.
-- **Pre-confirm validation.** Company connection credentials submitted on the connection page are validated against Big Red Cloud before they are stored. Invalid or expired credentials are not saved; they appear in `failedCompanies` at confirmation time.
+- **Hosted company access.** ChatGPT, Claude and Mistral use RED OAuth. Sign-in is a Microsoft work or school account, or a one-time email code. Microsoft 365 Copilot uses Microsoft Entra. On the hosted service, a valid company API key plus explicit approval in the browser is enough to connect a company. Self-hosters choose the approval policy with `RED_COMPANY_APPROVAL_MODE`; the default is `manifest`.
+- **Browser validation.** Company connection credentials submitted on the connection page are validated against Big Red Cloud before they are stored. Invalid or expired credentials are not saved. CSV and form errors are shown on the connection page.
 - **Credential invalidation.** Only confirmed authentication failures clear a stored company credential. Endpoint, validation, permission, timeout, and server failures are not treated as an expired API key.
-- **User-facing presentation.** `connectionRef`, session IDs, and other MCP diagnostics are for tool arguments only. Assistants must not show `redconn_…` values or internal connection metadata to normal users unless the user explicitly asks for technical details.
+- **User-facing presentation.** Session IDs and other MCP diagnostics stay in tool results for the client. Assistants must not show internal connection metadata to normal users unless the user explicitly asks for technical details. Hosted `/mcp` does not use `connectionRef`.
 - **Configurable session duration.** How long connections last is controlled by `BRC_API_KEY_TTL_MINUTES`. User-facing wording (connection page, getting-started text, connection status) is derived from that value — not hardcoded.
 - **Request routing for writes.** Create, update, delete, batch, and email tools require a valid short-lived `routeToken` issued by the request router for the matching workflow. A route token is not permission to post — preview and confirmation still apply.
 - **Explicit confirmation for writes.** Create, update, delete, and batch actions require an explicit confirmation flag after a preview before posting has been shown. Email tools require an explicit send confirmation after an email preview.
@@ -107,15 +107,15 @@ Key shared modules:
 - `src/server.ts` — MCP server factory and stdio singleton
 - `src/register_all_tools.ts` — central tool registration; skips tools whose skill group is disabled, and wraps write tools with routing and preview-before-posting/confirmation handling
 - `src/config/server_config.ts` — deployment skill gating driven by the `BRC_ALLOW_*` flags
-- `src/config/mcp_config.ts` — MCP server instructions, connection-safety rules, help-answer rules, and connectionRef presentation rules
+- `src/config/mcp_config.ts` — MCP server instructions, connection-safety rules, and help-answer rules
 - `src/routing/` — request classification and short-lived `routeToken` issuance/validation for transactional tools
 - `src/shared.ts` — Big Red Cloud HTTP client, connection handling, audit log, and helpers
-- `src/read_connection_metadata.ts` — connection status metadata echoed on tool responses (including `activeConnectionRef` for hosted clients)
+- `src/read_connection_metadata.ts` — connection status metadata echoed on tool responses
 - `src/auth/connection_presentation.ts` — user-facing TTL wording and assistant presentation hints
 - `src/auth/credential_validation.ts` — BRC read validation before storing company connection credentials
 - `src/guards/` — transaction, reference, VAT category, product line, and write-confirmation safety checks
-- `src/auth/` — secure connection flow, connection store (memory or Cosmos), connection page, and credential persistence
-- `src/telemetry/` — anonymous client/session identity and platform detection for hosted operational telemetry
+- `src/auth/` — secure connection flow, RED OAuth, connection store (memory or Cosmos), connection page, and credential persistence
+- `src/telemetry/` — operational usage telemetry identity, platform detection, and company access audit records
 - `src/brc-edu/` — Freshdesk articles, customer documentation, webinar indexes, screenshots, and unified help search
 - `src/edu/` — shared help-resource loading, enrichment, workbook parsing, and storage configuration
 - `src/tools/edu/` — read-only help tools
@@ -253,7 +253,9 @@ Hosted HTTP (local development):
 | Production audit  | `npm run audit:prod`       | `npm audit` for production dependencies     |
 
 
-Tests cover the safety guards described above, including sales invoice checks, transaction date validation, the secure connection flow (CSV validation, partial confirm, credential invalidation), connectionRef presentation rules, request routing, TTL wording, and response wording.
+Tests cover the safety guards described above, including sales invoice checks, transaction date validation, the secure connection flow (CSV validation, credential invalidation), request routing, TTL wording, and response wording.
+
+See [Repeatable RED tests](docs/testing.md) for setup, mocked service boundaries, and local commands. `npm run build` compiles/type-checks; `npm run test:unit` is the local compile-and-unit-check command. Unit workers discard inherited service credentials and reject unmocked external connections. Manual live-service regressions are excluded.
 
 ---
 
@@ -273,39 +275,34 @@ On `/mcp`, deployment skill flags (`BRC_ALLOW_*`) choose which tool groups are r
 
 ## Connecting a company
 
-Customers should connect companies through the **secure Red connection page**. Company connection credentials must not be sent through chat — they are entered only on the secure Red connection page, not in the chat window.
+Start RED from your AI platform. Big Red Cloud will never send you a RED company connection link by email. Enter company API keys only on the RED browser page after you have acknowledged the warning.
 
-Customers can get or regenerate their company API keys in Big Red Cloud under **Administration → API Keys**.
+Hosted `/mcp` (ChatGPT, Claude and Mistral Vibe):
 
-The flow is:
+1. Sign in with a Microsoft work or school account, or request a one-time email code and enter it on the RED sign-in page.
+2. Submit the company name and API key, or upload a CSV for up to five companies. The hosted service is self-service: a valid company API key plus explicit approval in the browser is enough. RED validates the API key before activation.
+3. Authorize RED for that AI assistant. Each assistant keeps its own company approval.
+4. On the hosted Big Red Cloud service, and on self-hosted deployments that turn verification on, send **Get my RED connection challenge** in that assistant, then enter the challenge on **Manage Companies**. The challenge lasts 5 minutes and allows 5 attempts. Copilot does not use this challenge.
+5. Return to the requesting AI platform.
 
-1. Ask the assistant to start a company connection. It returns a secure connection page link.
-2. On that page, enter a single company, manually enter multiple companies, **or upload a CSV** for several companies at once. Company connection credentials are entered on the secure page, not in chat.
-3. The server validates each credential against Big Red Cloud **before storing it**. Credentials that fail validation are not saved.
-4. Return to the chat and provide the **confirmation code** shown on the success page.
-5. After confirm, the assistant reports which companies connected and which failed (if any). Invalid credentials appear in `failedCompanies` immediately — you do not need to run a lookup first to discover a bad key.
+Microsoft 365 Copilot uses Microsoft Entra sign-in. After you connect companies on the RED page, return to the same Copilot client.
 
-Connection links are **one-time use**. Connected companies stay available for about the configured session duration (`BRC_API_KEY_TTL_MINUTES`, for example 240 minutes → about four hours), unless you disconnect or the connection expires.
+Local stdio uses the local connection page for that process. Help tools on local stdio do not require a company connection.
 
-### Hosted HTTP and `connectionRef`
+Old hosted connection links return HTTP 410. Everyone must reconnect for 2.0.0. OAuth grants retain the company authorizations you explicitly approved for that assistant. To include a newly linked or replaced company, authorize the client again. Use **Manage Companies** to disconnect company access.
 
-In hosted HTTP mode (for example Mistral/Vibe), `brc_confirm_company_connection` returns an opaque `connectionRef` in the tool JSON. MCP clients should preserve and silently reuse `connectionRef` / `activeConnectionRef` on later tool calls when the platform rotates session IDs. Connection persistence survives MCP session rotation where supported. This is an implementation detail for the client — **assistants should not show** `connectionRef` **or** `redconn_…` **values to end users**. Tool responses include `assistantInstruction` / `presentationHint` fields to reinforce that rule.
-
-Helper tools:
-
-- List connected companies in the session
-- Clear one company connection
-- Clear all company connections
+Self-hosters choose company approval with `RED_COMPANY_APPROVAL_MODE`. The default is `manifest`. See [verified company onboarding](docs/red-verified-company-onboarding.md) for self-hosting settings.
 
 ---
 
 
-
 ## Privacy-safe telemetry
 
-On hosted deployments, Red may record anonymous operational telemetry so operators can understand approximate usage. Typical dimensions include anonymous client and connection-session identifiers, detected platform, deployment environment, tool name, and connected-company count.
+On hosted deployments, Red may record operational usage telemetry so operators can understand approximate usage. Typical dimensions include client and connection-session identifiers, detected platform, deployment environment, tool name, and connected-company count. Usage telemetry is separate from company access audit records.
 
-Telemetry does **not** include API keys, credentials, raw `connectionRef` values, authorisation headers, request bodies, or invoice/customer/supplier payloads. Failed Big Red Cloud calls may include safe identifiers such as `company_id` or `record_id`. Anonymous telemetry is not a verified Big Red Cloud user identity. Microsoft 365 Copilot uses verified Microsoft sign-in to decide which companies that user may access. That sign-in is separate from the anonymous telemetry described here.
+Usage telemetry does **not** include API keys, credentials, authorisation headers, request bodies, or invoice/customer/supplier payloads. Failed Big Red Cloud calls may include safe identifiers such as `company_id` or `record_id`. Usage telemetry is not a verified Big Red Cloud user identity.
+
+Company access audit records are linked to a signed-in account. The account email is stored encrypted. Those records are not anonymous.
 
 Details for operators and developers: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 
@@ -325,7 +322,7 @@ Red exposes a focused set of MCP tools, grouped by domain. Exact tool names and 
 - **VAT and analysis lookups** — VAT rates, VAT categories, VAT types, analysis categories, accounts, and related reference data.
 - **Nominal reports** — nominal account listings and grouped/multi-company nominal reporting.
 - **Audit and session** — session connection management, the session audit log, and the downloadable support diagnostic.
-- **Help and training** — Freshdesk articles, customer documentation, recorded webinars, upcoming webinars, and screenshot links through read-only help tools. No company connection is required.
+- **Help and training** — Freshdesk articles, customer documentation, recorded webinars, upcoming webinars, and screenshot links through read-only help tools. On the hosted Big Red Cloud service, and on self-hosted deployments that turn verification on, these tools need a connected and verified RED session. Local stdio help does not require a company connection. Copilot help requires Microsoft sign-in and does not require a connected company.
 
 Batch variants exist for the main create workflows and apply the same safety checks as the single-record tools.
 
@@ -368,7 +365,7 @@ A transaction date outside the current financial year is a **warning**, not an a
 
 ## Help and training resources
 
-Red includes read-only MCP tools for Big Red Cloud help and training questions. They do not require a connected company.
+Red includes read-only MCP tools for Big Red Cloud help and training questions. On the hosted Big Red Cloud service, and on self-hosted deployments that turn verification on, they need a connected and verified RED session. Local stdio help tools do not require a company connection. Copilot help requires Microsoft sign-in and does not require a connected company.
 
 Typical capabilities:
 
@@ -396,7 +393,7 @@ Help-resource indexes are supplied by the deployment operator. The repository in
 - Email sending and some bank write operations may require additional tenant configuration and may be disabled by deployment flags.
 - Generated-reference behaviour can depend on Big Red Cloud tenant settings, and some generated-document endpoints may apply the tenant's current transaction date. A date outside the current financial year is a warning, not an automatic refusal; the Big Red Cloud response is authoritative.
 - Tool availability may vary by deployment policy (disabled skill groups are not registered).
-- Anonymous telemetry counts approximate clients (for example browser/device cookies), not verified individual people.
+- Usage telemetry counts approximate clients (for example browser/device cookies), not verified individual people. Company access audit records are linked to a signed-in account.
 - Platform detection may be `unknown` when a client does not provide enough identifying information.
 - Officially supported customer platforms are ChatGPT, Claude, Mistral/Vibe, and Microsoft 365 Copilot. Copilot is a federated connector and is read-only until Microsoft supports write actions on that connector. Other MCP clients are not claimed as supported platforms.
 

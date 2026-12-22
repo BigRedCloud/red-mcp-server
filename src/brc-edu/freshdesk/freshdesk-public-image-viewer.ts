@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import { NEUTRAL_INK, NEUTRAL_WHITE } from "../../ui/page_colors.js";
 
 export const FRESHDESK_PUBLIC_IMAGE_VIEWER_MAX_SCALE = 3;
 export const FRESHDESK_PUBLIC_IMAGE_VIEWER_MAX_WIDTH_RATIO = 0.96;
@@ -140,7 +141,7 @@ export function buildFreshdeskPublicImageViewerHtml(options: {
         display: flex;
         align-items: center;
         justify-content: center;
-        background: #111111;
+        background: ${NEUTRAL_INK};
       }
 
       .viewer {
@@ -168,7 +169,7 @@ export function buildFreshdeskPublicImageViewerHtml(options: {
 
       .viewer-caption {
         margin: 0;
-        color: #e5e7eb;
+        color: ${NEUTRAL_WHITE};
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         font-size: clamp(0.95rem, 2vw, 1.05rem);
         line-height: 1.5;

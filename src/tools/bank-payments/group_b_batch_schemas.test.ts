@@ -149,7 +149,9 @@ test("Cash Receipt publishes three exclusive, reconciled modes", () => {
   assert.equal(valid("brc_batch_cash_receipts", { ...flatReceipt, total: 0 }), false);
   assert.equal(valid("brc_batch_cash_receipts", { ...flatReceipt, analysisCategoryId: 0 }), false);
   assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, customFields: [] }), false);
-  assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, detailCollection: ["allocation"] }), false);
+  assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, detailCollection: ["bank reference", "£250"] }), true);
+  assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, detailCollection: [123] }), false);
+  assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, reference: "bank reference" }), false);
   assert.equal(valid("brc_batch_cash_receipts", { ...structuredReceipt, allocationDetails: {} }), false);
 
   const disabled = normalizeBatchItems("/v1/cashReceipts", [{ opCode: 1, item: structuredReceiptWithVat }], { vatOnCashReceiptEnabled: false });

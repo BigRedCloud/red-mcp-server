@@ -9,6 +9,7 @@ import {
 import { CosmosConnectionStore } from "./cosmos_connection_store.js";
 import type { ConnectionStore } from "./connection_store_types.js";
 import { MemoryConnectionStore } from "./memory_connection_store.js";
+import { getSecurityStorageConfiguration, StorageStartupError, type StorageBackend } from "./connection_storage_config.js";
 import { FRESH_CONNECTION_LINK_CLAIM_GUIDANCE } from "./connection_wording.js";
 import { issueConnectionRef } from "./connection_ref.js";
 import { revalidateStoredConnectionCompanies } from "./connection_persistence.js";
@@ -20,6 +21,7 @@ export type ConnectionStoreKind = "memory" | "cosmos";
 export type McpSessionContext = {
   sessionId: string;
   connectionId: string;
+  hostedWriteOwner?: string;
 };
 
 
@@ -32,30 +34,7 @@ let connectionStore: ConnectionStore | null = null;
 let connectionStoreInitPromise: Promise<void> | null = null;
 
 export function getConnectionStoreKind(): ConnectionStoreKind {
-  const configured = process.env.RED_CONNECT_CONNECTION_STORE?.trim().toLowerCase();
-
-  if (configured === "cosmos") {
-    return "cosmos";
-  }
-
-  // Backward compatibility for older deployments.
-  if (configured === "azure-table") {
-    return "cosmos";
-  }
-
-  return "memory";
-}
-
-function resolveCosmosConnectionString(): string {
-  return process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim() || "";
-}
-
-function resolveCosmosDatabaseId(): string {
-  return process.env.RED_CONNECT_COSMOS_DATABASE?.trim() || "red-connect";
-}
-
-function resolveCosmosContainerId(): string {
-  return process.env.RED_CONNECT_COSMOS_CONTAINER?.trim() || "connections";
+  return getSecurityStorageConfiguration().backend === "memory" ? "memory" : "cosmos";
 }
 
 /**
@@ -63,11 +42,8 @@ function resolveCosmosContainerId(): string {
  * connection string). Example: `cosmos:red-connect/connections` or `memory`.
  */
 export function getConnectionStoreTargetName(): string {
-  const kind = getConnectionStoreKind();
-  if (kind === "cosmos") {
-    return `cosmos:${resolveCosmosDatabaseId()}/${resolveCosmosContainerId()}`;
-  }
-  return "memory";
+  const config = getSecurityStorageConfiguration();
+  return config.backend === "memory" ? "memory" : `cosmos:${config.database}/${config.container}`;
 }
 
 export function getDeploymentEnvironmentLabel(): string {
@@ -87,20 +63,12 @@ export function getConnectionStore(): ConnectionStore {
     return connectionStore;
   }
 
-  const kind = getConnectionStoreKind();
-
-  if (kind === "cosmos") {
-    const connectionString = resolveCosmosConnectionString();
-    if (!connectionString) {
-      throw new Error(
-        "RED_CONNECT_CONNECTION_STORE=cosmos requires RED_CONNECT_COSMOS_CONNECTION_STRING."
-      );
-    }
-
+  const config = getSecurityStorageConfiguration();
+  if (config.backend !== "memory") {
     connectionStore = new CosmosConnectionStore(
-      connectionString,
-      resolveCosmosDatabaseId(),
-      resolveCosmosContainerId()
+      config.backend === "cosmos_managed_identity" ? { endpoint: config.endpoint } : config.connectionString,
+      config.database,
+      config.container
     );
     return connectionStore;
   }
@@ -120,6 +88,27 @@ export async function ensureConnectionStoreInitialized(): Promise<void> {
   }
 
   await connectionStoreInitPromise;
+}
+
+export async function initializeSecurityStorageForStartup() {
+  let backend: StorageBackend = "unconfigured";
+  try {
+    backend = getSecurityStorageConfiguration().backend;
+    await ensureConnectionStoreInitialized();
+    return { backend, readiness: "ready" as const };
+  } catch (error) {
+    return {
+      backend: error instanceof StorageStartupError ? error.backend : backend,
+      readiness: "unavailable" as const,
+      reason: error instanceof StorageStartupError ? error.reason : "storage_initialization_failed",
+    };
+  }
+}
+
+export async function checkSecurityStorageReadiness(): Promise<void> {
+  await ensureConnectionStoreInitialized();
+  const store = getConnectionStore();
+  if (store instanceof CosmosConnectionStore) await store.checkReadiness();
 }
 
 export function runWithMcpSessionContext<T>(
@@ -355,6 +344,10 @@ export async function claimConnectionCodeForSession(
     );
   }
 
+  const normalizedSessionId = sessionId.trim();
+  if (pending.claimSessionId && pending.claimSessionId !== normalizedSessionId) {
+    throw new ClaimConnectionError("Start a new connection in this RED session.", "not_found");
+  }
   const { connectedCompanies, failedCompanies } =
     await revalidateStoredConnectionCompanies(pending.connectionId);
 
@@ -367,8 +360,11 @@ export async function claimConnectionCodeForSession(
     );
   }
 
-  const normalizedSessionId = sessionId.trim();
-  await store.bindSessionToConnection(normalizedSessionId, pending.connectionId);
+  const claimed = await store.consumeConfirmationCode(trimmedCode);
+  if (!claimed || claimed.connectionId !== pending.connectionId) {
+    throw new ClaimConnectionError("That connection code is no longer available.", "not_found");
+  }
+  await store.bindSessionToConnection(normalizedSessionId, claimed.connectionId);
 
   const claimedAt = Date.now();
   if (options?.clientKey) {
@@ -398,9 +394,6 @@ export async function claimConnectionCodeForSession(
   }
 
   const connectedCompaniesList = connectedCompanies;
-
-  // Confirmation codes are one-time use after a successful claim.
-  await store.consumeConfirmationCode(trimmedCode);
 
   return {
     connectionId: pending.connectionId,
@@ -457,6 +450,7 @@ export async function createPendingConnection(
   await getConnectionStore().createPendingConnection({
     connectToken,
     connectionId,
+    claimSessionId: sessionId.trim(),
     expiresAt: PENDING_CONNECTION_NEVER_EXPIRES_AT,
   });
 

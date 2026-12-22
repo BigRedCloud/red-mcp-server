@@ -12,7 +12,7 @@ function captureRegisteredTools() {
         registerTool(name, config) {
             tools.set(name, {
                 description: config.description ?? "",
-                schema: config.inputSchema ?? null,
+                schema: config.inputSchema?.shape ?? config.inputSchema ?? null,
             });
         },
         resource() { },
@@ -72,15 +72,12 @@ test("both help descriptions are neutral, factual, and read-only", () => {
         assert.doesNotMatch(tool.description, /mandatory|call this tool|also use it|recommended entry point|when the user|user(?:'s|’s) message|sources section|always end/i);
     }
 });
-test("MCP server instructions begin with request routing override", () => {
-    assert.ok(instructions.startsWith("MANDATORY ROUTING:"));
-    assert.match(instructions, /REQUEST ROUTING \(mandatory\)/i);
-    assert.match(instructions, /RED-HELP SHORTCUT/i);
-    assert.match(instructions, /brc_route_request/i);
-    assert.match(instructions, /brc_red_help/i);
-    assert.match(instructions, /routeToken/i);
-    assert.match(instructions, /Do not let add\/create\/post\/update force action mode/i);
-    assert.match(instructions, /classifiers alone cannot force tool selection|MCP clients select/i);
+test("global instructions stay concise while help guidance is scoped to discovery tools", () => {
+    assert.match(instructions, /Select the accounting tool/i);
+    assert.doesNotMatch(instructions, /routeToken|brc_route_request/i);
+    assert.doesNotMatch(instructions, /REQUEST ROUTING|RED-HELP SHORTCUT|how-to mode/i);
+    assert.equal(registeredTools.has("brc_route_request"), false);
+    assert.match(RED_HELP_TOOL_DESCRIPTION, /manual Big Red Cloud instructions/i);
 });
 test("ensureRedHelpQueryForUnifiedSearch forces help mode for cleaned non-how-to queries", () => {
     // Cleaned text after red-help (no how-to phrase) must still enter help mode.

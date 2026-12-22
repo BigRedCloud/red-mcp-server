@@ -67,7 +67,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     await browserPage.route("https://login.microsoftonline.com/**", route => route.fulfill({ status: 200, contentType: "text/html", body: "Microsoft sign-in" }));
     await browserPage.route("https://red.example.test/**", async (route) => {
         const request = route.request();
-        if (request.resourceType() !== "document") {
+        if (request.resourceType() !== "document" && !request.url().endsWith("/assets/red.png")) {
             await route.fulfill({ status: 204, body: "" });
             return;
         }
@@ -90,6 +90,10 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     assert.equal(browserPage.url(), "https://red.example.test/connect");
     const nativeStart = browserPage.waitForResponse(r => r.url() === "https://red.example.test/connect/sso/start");
     const redirected = browserPage.waitForURL(url => url.hostname === "login.microsoftonline.com", { waitUntil: "commit" });
+    await browserPage.locator('input[name="warningAcknowledged"]').check();
+    const logo = browserPage.locator('img[src="/assets/red.png"]').first();
+    await logo.waitFor({ state: "visible" });
+    assert.equal(await logo.evaluate(img => img.naturalWidth > 0), true);
     await browserPage.locator("#sign-in").click();
     const started = await nativeStart;
     assert.equal(started.status(), 303);
@@ -103,7 +107,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
         assert.ok(!(await denied.text()).includes(linkToken));
     }
     async function signIn(other = false, handle = linkToken, badState = false, badCookie = false) {
-        const start = await fetch(`${base}/connect/sso/start`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://red.example.test" }, body: new URLSearchParams({ request: handle }) });
+        const start = await fetch(`${base}/connect/sso/start`, { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://red.example.test" }, body: new URLSearchParams({ request: handle, warningAcknowledged: "yes" }) });
         assert.equal(start.status, 303);
         const auth = new URL(start.headers.get("location"));
         const cookie = start.headers.get("set-cookie").split(";")[0];
@@ -144,7 +148,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
             await route.fulfill({ status: 200, body: "Submission checked" });
         }
         else
-            await route.fulfill({ status: 200, contentType: "text/html", headers: { "referrer-policy": page.headers.get("referrer-policy") }, body: html });
+            await route.fulfill({ status: 200, contentType: "text/html", headers: { "referrer-policy": page.headers.get("referrer-policy"), "content-security-policy": page.headers.get("content-security-policy") }, body: html });
     });
     await companyPage.goto("https://red.example.test/connect?sso=1");
     assert.equal(await companyPage.locator('.company-entry:visible').count(), 1);
@@ -158,9 +162,11 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     await companyPage.locator('#companyName-0').fill('Browser company');
     await companyPage.locator('#apiKey-0').fill('browser-only-secret');
     const nativeComplete = companyPage.waitForResponse(r => r.url().endsWith("/connect/sso/complete"));
-    await companyPage.locator("button[type=submit]").click();
+    await companyPage.locator('input[name="warningAcknowledged"]').check();
+    await companyPage.locator('form[action="/connect/sso/complete"] button[type=submit]').click();
     assert.equal((await nativeComplete).status(), 200);
     const anonymousPage = await fetch(base + "/connect?code=invalid-code");
+    assert.equal(anonymousPage.status, 410);
     assert.doesNotMatch(await anonymousPage.text(), /id="sign-in"|Continue with Microsoft/);
     const csrf = /name="csrfToken" value="([^"]+)"/.exec(html)[1];
     assert.equal((await fetch(`${base}/connect?sso=1`, { headers: { cookie: cookie + "tampered" } })).status, 401);
@@ -168,6 +174,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     assert.equal((await fetch(`${base}/connect/sso/complete`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", cookie, origin: "https://red.example.test" }, body: new URLSearchParams({ csrfToken: "wrong" }) })).status, 401);
     const form = new FormData();
     form.append("csrfToken", csrf);
+    form.append("warningAcknowledged", "yes");
     for (const [name, key] of [["A", "test-only-a"], ["B", "test-only-b"], ["C", "test-only-fail"], ["", ""], ["", ""]]) {
         form.append("companyName", name);
         form.append("apiKey", key);
@@ -285,7 +292,8 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     assert.equal(forbidden.isError, true);
     const replay = await fetch(`${base}/mcp/copilot`, { method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-session-id": transports.get(a).sessionId, authorization: `Bearer ${await fixture.token(TEST_OTHER)}` }, body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "search_customers", arguments: { query: "" } } }) });
     const replayBody = await replay.text();
-    assert.match(replayBody, /connection_required/);
+    assert.equal(replay.status, 401);
+    assert.match(replayBody, /Sign in with Microsoft/);
     assert.doesNotMatch(replayBody, /Customer 1/);
     const output = JSON.stringify([first, second, logs]);
     for (const secret of [token, TEST_USER, "test-only-a", "test-only-b", "test-only-fail", "must-not-return", "synthetic-parser-secret"])
@@ -300,14 +308,14 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     const failedCookie = failedCallback.headers.get("set-cookie").split(";")[0];
     const failedPage = await fetch(base + "/connect?sso=1", { headers: { cookie: failedCookie } });
     const failedCsrf = /name="csrfToken" value="([^"]+)"/.exec(await failedPage.text())[1];
-    const failedForm = new URLSearchParams({ csrfToken: failedCsrf });
+    const failedForm = new URLSearchParams({ csrfToken: failedCsrf, warningAcknowledged: "yes" });
     for (const name of ['Rejected <A>', 'Rejected & B']) {
         failedForm.append("companyName", name);
         failedForm.append("apiKey", "invalid-private-credential");
     }
     const submitFailed = () => fetch(base + "/connect/sso/complete", { method: "POST", headers: { cookie: failedCookie, origin: "https://red.example.test", "content-type": "application/x-www-form-urlencoded" }, body: failedForm });
     const failedResponse = await submitFailed();
-    assert.equal(failedResponse.status, 400);
+    assert.equal(failedResponse.status, 403);
     const failedHtml = await failedResponse.text();
     assert.match(failedHtml, /<h2>Companies could not be connected<\/h2>/);
     assert.match(failedHtml, /Rejected &lt;A&gt;/);
@@ -328,6 +336,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     async function postCsv(contents, filename = "companies.csv", csrfToken = csvCsrf) {
         const data = new FormData();
         data.append("csrfToken", csrfToken);
+        data.append("warningAcknowledged", "yes");
         data.append("companyFile", new Blob([contents], { type: "text/csv" }), filename);
         data.append("companyName", "Ignored manual company");
         data.append("apiKey", "ignored-manual-secret");
@@ -365,35 +374,7 @@ test("SSO HTTP: verified identity, secure browser linking, multiple companies, p
     assert.equal(csvDenied.isError, true);
     for (const secret of ["csv-secret", "CSV <company>", "ignored-manual-secret", csvHandle, "test-only-a", "test-only-b"])
         assert.equal(logs.includes(secret), false);
-    // The existing anonymous /mcp page, CSV precedence and confirmation flow stay intact.
-    const normal = new Client({ name: "normal-connect-regression", version: "1" });
-    t.after(() => normal.close());
-    await normal.connect(new StreamableHTTPClientTransport(new URL(base + "/mcp")));
-    for (const useCsv of [false, true]) {
-        const started = await normal.callTool({ name: "brc_start_company_connection", arguments: {} });
-        const text = started.content.filter((c) => c.type === "text").map((c) => c.text).join("\n");
-        const normalCode = /[?]code=([A-Za-z0-9_-]+)/.exec(text)[1];
-        const normalPage = await fetch(base + "/connect?code=" + normalCode);
-        assert.equal(normalPage.status, 200);
-        const normalHtml = await normalPage.text();
-        assert.match(normalHtml, /name="code"/);
-        assert.match(normalHtml, /name="companyFile"/);
-        assert.doesNotMatch(normalHtml, /csrfToken|Sign in with Microsoft/);
-        const normalForm = new FormData();
-        normalForm.append("code", normalCode);
-        normalForm.append("companyName", "Legacy manual");
-        normalForm.append("apiKey", "test-only-a");
-        if (useCsv)
-            normalForm.append("companyFile", new Blob(['companyName,apiKey\nLegacy CSV,test-only-b'], { type: "text/csv" }), "companies.csv");
-        const normalPost = await fetch(base + "/connect", { method: "POST", body: normalForm, redirect: "manual" });
-        assert.equal(normalPost.status, 303);
-        const normalSuccess = await fetch(new URL(normalPost.headers.get("location"), base));
-        const normalSuccessHtml = await normalSuccess.text();
-        assert.match(normalSuccessHtml, useCsv ? /Legacy CSV/ : /Legacy manual/);
-        assert.doesNotMatch(normalSuccessHtml, /test-only-/);
-        const confirmation = /id="confirmation-code">([^<]+)</.exec(normalSuccessHtml)[1];
-        const confirmed = await normal.callTool({ name: "brc_confirm_company_connection", arguments: { code: confirmation } });
-        assert.notEqual(confirmed.isError, true);
-        assert.match(JSON.stringify(confirmed), useCsv ? /Legacy CSV/ : /Legacy manual/);
-    }
+    const unsigned = await fetch(base + "/mcp");
+    assert.equal(unsigned.status, 401);
+    assert.match(unsigned.headers.get("www-authenticate") ?? "", /oauth-protected-resource\/mcp/);
 });

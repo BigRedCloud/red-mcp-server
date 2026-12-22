@@ -1,3 +1,8 @@
+import { SALES_INVOICE_SALES_REP_DESCRIPTION, salesInvoiceSalesRepFields } from "./sales_invoice_sales_rep.js";
+import { compactWriteRecord } from "../general/crud_tools.js";
+import { logInvoiceDeleteOutcome } from "../../telemetry/invoice_delete.js";
+import { salesInvoiceDeleteFields } from "./sales_invoice_delete_schema.js";
+import { salesEntryFields } from "../general/sales_entry_schema.js";
 import {z} from "zod";
 import type {ServerType} from "../../server.js"
 import {
@@ -10,7 +15,7 @@ import {
   round2,
   type JsonRecord,
 } from "../../shared.js";
-  import{buildSalesInvoicePayload, buildSimpleSalesEntryPayload, resolveSalesInvoiceVatTypeId, SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION, SALES_DOCUMENT_SALES_REP_REQUIRED_DESCRIPTION, SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION, SALES_DOCUMENT_PRICE_BASIS_DESCRIPTION, SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION, SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION, SALES_DOCUMENT_NOTE_DESCRIPTION, SALES_DOCUMENT_CUSTOMER_NAME_DESCRIPTION, SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION, SALES_DOCUMENT_REFERENCE_DESCRIPTION, SALES_DOCUMENT_PRODUCT_LINE_DESCRIPTION_DESCRIPTION, SALES_DOCUMENT_PRODUCT_FIELDS_DESCRIPTION, SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION, applySalesPriceBasisToRawPayload, enforceSalesProductLineAnalysisOrThrow, enforceSalesProductLineProductIdOrThrow, requireSalesRepInPayload} from "../general/payloads_tools.js";
+  import{buildSalesInvoicePayload, buildSimpleSalesEntryPayload, resolveSalesInvoiceVatTypeId, SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION, SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION, SALES_DOCUMENT_PRICE_BASIS_DESCRIPTION, SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION, SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION, SALES_DOCUMENT_NOTE_DESCRIPTION, SALES_DOCUMENT_CUSTOMER_NAME_DESCRIPTION, SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION, SALES_DOCUMENT_REFERENCE_DESCRIPTION, SALES_DOCUMENT_PRODUCT_LINE_DESCRIPTION_DESCRIPTION, SALES_DOCUMENT_PRODUCT_FIELDS_DESCRIPTION, SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION, applySalesPriceBasisToRawPayload, enforceSalesProductLineAnalysisOrThrow, enforceSalesProductLineProductIdOrThrow} from "../general/payloads_tools.js";
   import {
     buildSalesInvoiceGenRefValidationFailureBody,
     generatedReferenceSalesInvoicePayloadObjectSchema,
@@ -88,7 +93,6 @@ import {
         finalPayload.vatTypeId = resolveSalesInvoiceVatTypeId(customerVatType);
       }
 
-      requireSalesRepInPayload(finalPayload);
       enforceSalesProductLineProductIdOrThrow(finalPayload);
       await deps.enforceSalesVatCategoryOrThrow(String(companyName), finalPayload);
       enforceSalesProductLineAnalysisOrThrow(finalPayload, "sales_invoice", {
@@ -151,29 +155,19 @@ import {
     return run();
   }
 
-  export function registerSalesEntryInvoiceTools(server:ServerType){
+  export function registerSalesEntryInvoiceTools(server:ServerType, deleteDeps = { brcFetch, brcJsonRequest }){
 // Sales entry tools ----------------------------------------------------------
 
 server.tool(
     "brc_create_sales_entry",
-    "Creates a BRC sales entry using structured MCP fields.",
+    "Creates one BRC sales entry with positive, zero or negative net values and multiple VAT lines. Legacy single-VAT fields remain supported. Zero entries may omit analysis and VAT allocations.",
     {
       companyName: companyNameSchema,
-      customerId: z.number().int().positive(),
-      acCode: z.string(),
-      note: z.string(),
-      entryDate: z.string(),
-      procDate: z.string(),
-      bookTranTypeId: z.number().int().positive(),
-      analysisCategoryId: z.number().int().positive(),
-      accountCode: z.string(),
-      description: z.string(),
-      netAmount: z.number().positive(),
-      vatRateId: z.number().int().positive(),
-      vatPercentage: z.number(),
+      ...salesEntryFields,
+      detailedResponse: z.boolean().optional().describe("Include full payload and BRC response; compact result is default."),
     },
-    async ({ companyName, customerId, acCode, note, entryDate, procDate, bookTranTypeId, analysisCategoryId, accountCode, description, netAmount, vatRateId, vatPercentage }) => {
-      const payload = buildSimpleSalesEntryPayload({ ownerId: customerId, ownerField: "customerId", acCode, note, entryDate, procDate, bookTranTypeId, analysisCategoryId, accountCode, description, netAmount, vatRateId, vatPercentage });
+    async ({ companyName, customerId, detailedResponse, ...args }) => {
+      const payload = buildSimpleSalesEntryPayload({ ...args, ownerId: customerId, ownerField: "customerId" });
       let createResponse;
 
 try {
@@ -198,7 +192,7 @@ try {
     error: error instanceof Error ? error.message : String(error),
   });
 }
-      return jsonResponse({ message: "Sales entry created using structured MCP fields.", companyName, payloadSent: payload, createResponse });
+      return jsonResponse({ message: "Sales entry created using structured MCP fields.", companyName, totalNet: payload.totalNet, totalVAT: payload.totalVAT, total: payload.total, ...(detailedResponse ? { payloadSent: payload, createResponse } : { createResponse: compactWriteRecord(createResponse), detailHint: "Use brc_get_sales_entry for full details." }) });
     }
   );
   
@@ -588,7 +582,7 @@ try {
   
   server.tool(
     "brc_create_sales_invoice",
-    `Creates a BRC sales invoice using structured MCP fields. Requires a reference when the company is configured for manual sales references; otherwise prefer brc_create_sales_invoice_gen_ref. Previews before posting include a Missing or not provided section for blank customer phone or email only — warnings only, do not invent values. Nothing is written to Big Red Cloud until you confirm. ${SALES_DOCUMENT_NOTE_DESCRIPTION} ${SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION} ${SALES_DOCUMENT_SALES_REP_REQUIRED_DESCRIPTION} ${SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION} ${SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION} ${SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION} ${SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION}`,
+    `Creates a BRC sales invoice using structured MCP fields. Requires a reference when the company is configured for manual sales references; otherwise prefer brc_create_sales_invoice_gen_ref. Previews before posting include a Missing or not provided section for blank customer phone or email only — warnings only, do not invent values. Nothing is written to Big Red Cloud until you confirm. ${SALES_DOCUMENT_NOTE_DESCRIPTION} ${SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION} ${SALES_INVOICE_SALES_REP_DESCRIPTION} ${SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION} ${SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION} ${SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION} ${SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION}`,
     {
       companyName: companyNameSchema,
       customerId: z.number().int().positive(),
@@ -612,8 +606,7 @@ try {
       productCode: z.string().describe(SALES_DOCUMENT_PRODUCT_FIELDS_DESCRIPTION),
       quantity: z.number().int().positive(),
       unitPrice: z.number().positive(),
-      saleRepId: z.number().int().positive().describe("Sales rep id from brc_list_sales_reps."),
-      saleRepCode: z.string().min(1).describe("Sales rep code from brc_list_sales_reps."),
+      ...salesInvoiceSalesRepFields,
       reference: z.string().optional().describe(SALES_DOCUMENT_REFERENCE_DESCRIPTION),
       priceBasis: z
         .enum(["net", "gross"])
@@ -689,7 +682,7 @@ try {
   );
   server.tool(
     "brc_create_sales_invoice_gen_ref",
-    `Creates a BRC sales invoice with an auto-generated reference using a raw BRC payload. Use when the company is configured for auto-generated sales references. Previews before posting include a Missing or not provided section for blank customer phone or email only — warnings only, do not invent values. Nothing is written to Big Red Cloud until you confirm. In the raw payload, the BRC "Note" field (JSON \`note\`) defaults to the customer name (BRC customer "Name" / JSON \`name\`) when omitted and must never be set to the product name; the BRC "Delivery To" address (JSON \`deliveryTo\`) is only included when explicitly provided. ${SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION} ${SALES_DOCUMENT_NOTE_DESCRIPTION} ${SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION} ${SALES_DOCUMENT_SALES_REP_REQUIRED_DESCRIPTION} ${SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION} ${SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION} ${SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION} ${SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION}`,
+    `Creates a BRC sales invoice with an auto-generated reference using a raw BRC payload. Use when the company is configured for auto-generated sales references. Previews before posting include a Missing or not provided section for blank customer phone or email only — warnings only, do not invent values. Nothing is written to Big Red Cloud until you confirm. In the raw payload, the BRC "Note" field (JSON \`note\`) defaults to the customer name (BRC customer "Name" / JSON \`name\`) when omitted and must never be set to the product name; the BRC "Delivery To" address (JSON \`deliveryTo\`) is only included when explicitly provided. ${SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION} ${SALES_DOCUMENT_NOTE_DESCRIPTION} ${SALES_DOCUMENT_DELIVERY_TO_DESCRIPTION} ${SALES_INVOICE_SALES_REP_DESCRIPTION} ${SALES_DOCUMENT_ANALYSIS_CATEGORY_DESCRIPTION} ${SALES_DOCUMENT_GROSS_PRICE_ENTRY_DESCRIPTION} ${SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION} ${SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION}`,
     {
       companyName: companyNameSchema,
   
@@ -975,28 +968,30 @@ if (monetaryEditRequested) {
   
   server.tool(
     "brc_delete_sales_invoice",
-    "Deletes a BRC sales invoice by id using timestamp confirmation.",
-    {
-      companyName: companyNameSchema,
-      id: z.union([z.string(), z.number()]).describe("Sales invoice id."),
-      confirmDelete: z.boolean().default(false),
-    },
-    async ({ companyName, id, confirmDelete }) => {
-      if (!confirmDelete) throw new Error("Deletion not confirmed. Re-run with confirmDelete=true.");
-      const invoice = await brcFetch(companyName, `/v1/salesInvoices/${encodeURIComponent(id)}`);
+    "Deletes or removes an identified BRC sales invoice after explicit confirmation using the invoice's current concurrency timestamp. confirmWrite is the confirmation field; confirmDelete is a legacy compatibility alias.",
+    salesInvoiceDeleteFields,
+    async ({ companyName, id, confirmDelete, confirmWrite }) => {
+      if (confirmWrite !== true && confirmDelete !== true) {
+        logInvoiceDeleteOutcome("confirmation_missing");
+        return jsonResponse({ success: false, deleted: false, error: "confirmation_required", confirmationField: "confirmWrite" });
+      }
+      logInvoiceDeleteOutcome("handler_started");
+      const invoice = await deleteDeps.brcFetch(companyName, `/v1/salesInvoices/${encodeURIComponent(id)}`);
       if (!invoice || typeof invoice !== "object" || Array.isArray(invoice)) throw new Error(`Could not read sales invoice ${id} before deletion.`);
       const timestamp = getTimestampFromRecord(invoice as JsonRecord, `sales invoice ${id}`);
 
       try {
-        const deleteResponse = await brcJsonRequest(
+        const deleteResponse = await deleteDeps.brcJsonRequest(
           companyName,
           "DELETE",
           `/v1/salesInvoices/${encodeURIComponent(String(id))}?timestamp=${encodeURIComponent(timestamp)}`
         );
+      logInvoiceDeleteOutcome("delete_succeeded");
       return jsonResponse({ success: true, deleted: true, companyName, id, timestampUsed: timestamp, deleteResponse });
       } catch (error) {
-        return jsonResponse({ success: false, deleted: false, companyName, id, endpoint: `DELETE /v1/salesInvoices/${id}`, error: error instanceof Error ? error.message : String(error) });
+        // Detailed downstream HTTP failure telemetry is already emitted by brcJsonRequest.
+        return jsonResponse({ success: false, deleted: false, errorCode: "brc_delete_failed", companyName, id, endpoint: `DELETE /v1/salesInvoices/${id}`, error: error instanceof Error ? error.message : String(error) });
       }
     }
   );
-} 
+}

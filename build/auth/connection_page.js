@@ -1,7 +1,9 @@
+import { connectionWarning } from "./phishing_warning.js";
 import { RED_LOGO_URL } from "./red_assets.js";
 import { EXPIRED_CONNECTION_LINK_PAGE_MESSAGE } from "./connection_wording.js";
 import { formatCredentialTtlForUser } from "./connection_presentation.js";
 import { buildTelemetryClientIdPageScript, TELEMETRY_CLIENT_ID_FORM_FIELD, } from "../telemetry/identity.js";
+import { BRC_RED, BRC_RED_DARK, BRC_RED_LIGHT, NEUTRAL_BORDER, NEUTRAL_INK, NEUTRAL_MUTED, NEUTRAL_SURFACE, NEUTRAL_TEXT, NEUTRAL_WHITE, STATUS_SUCCESS, STATUS_WARNING, } from "../ui/page_colors.js";
 export function escapeHtml(value) {
     return value
         .replaceAll("&", "&amp;")
@@ -10,9 +12,6 @@ export function escapeHtml(value) {
         .replaceAll('"', "&quot;")
         .replaceAll("'", "&#039;");
 }
-const BRC_RED = "#b5121b";
-const BRC_RED_DARK = "#8f0e16";
-const BRC_RED_LIGHT = "#fdf2f2";
 function pageShell(title, header, content, trailingScript = "", options = {}) {
     const referrerMeta = options.noReferrer
         ? `\n    <meta name="referrer" content="no-referrer" />`
@@ -27,6 +26,21 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
     <link rel="shortcut icon" href="${RED_LOGO_URL}" type="image/png" />
     <link rel="apple-touch-icon" href="${RED_LOGO_URL}" />
     <style>
+      .connection-ack {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        margin: 16px 0 8px;
+        padding: 14px;
+        border: 1px solid #b91c1c;
+        border-radius: 8px;
+        font-size: 1rem;
+        line-height: 1.5;
+      }
+      .connection-ack input { flex: 0 0 auto; width: 20px; height: 20px; margin: 2px 0 0; }
+      .connection-ack-error { display: none; color: #991b1b; font-size: 1rem; font-weight: 700; }
+      .connection-ack:has(input:user-invalid) + .connection-ack-error { display: block; }
+
       *, *::before, *::after { box-sizing: border-box; }
 
       body {
@@ -35,15 +49,15 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         font-size: 16px;
         line-height: 1.6;
-        color: #1f2937;
-        background: linear-gradient(180deg, #eef0f3 0%, #f8f9fb 100%);
+        color: ${NEUTRAL_INK};
+        background: linear-gradient(180deg, ${NEUTRAL_SURFACE} 0%, ${NEUTRAL_WHITE} 100%);
         padding: 0 0 clamp(32px, 5vw, 64px);
       }
 
       .brand-bar {
         width: 100%;
-        background: linear-gradient(90deg, #c8102e 0%, #b5121b 42%, #9a0f18 100%);
-        color: #ffffff;
+        background: linear-gradient(90deg, ${BRC_RED} 0%, ${BRC_RED_DARK} 100%);
+        color: ${NEUTRAL_WHITE};
         padding: clamp(28px, 4vw, 44px) clamp(16px, 3vw, 32px);
       }
 
@@ -69,7 +83,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         width: clamp(64px, 8vw, 76px);
         height: clamp(64px, 8vw, 76px);
         border-radius: 50%;
-        background: #ffffff;
+        background: ${NEUTRAL_WHITE};
         padding: clamp(10px, 1.5vw, 14px);
         object-fit: contain;
         box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
@@ -109,7 +123,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       }
 
       .card {
-        background: #ffffff;
+        background: ${NEUTRAL_WHITE};
         padding: clamp(24px, 3.5vw, 44px);
         border-radius: 16px;
         box-shadow:
@@ -121,7 +135,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         margin: 0 0 clamp(20px, 3vw, 28px);
         font-size: clamp(0.98rem, 1.2vw, 1.05rem);
         line-height: 1.65;
-        color: #4b5563;
+        color: ${NEUTRAL_TEXT};
         width: 100%;
       }
 
@@ -135,6 +149,10 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         .trust-notes {
           grid-template-columns: repeat(2, minmax(0, 1fr));
         }
+
+        .trust-notes > .trust-note:only-child {
+          grid-column: 1 / -1;
+        }
       }
 
       .trust-note {
@@ -142,7 +160,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         padding: 14px 16px;
         font-size: 14px;
         line-height: 1.55;
-        color: #4b5563;
+        color: ${NEUTRAL_TEXT};
         background: ${BRC_RED_LIGHT};
         border: 1px solid rgba(181, 18, 27, 0.12);
         border-left: 4px solid ${BRC_RED};
@@ -160,8 +178,8 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       .connect-layout .section {
         min-width: 0;
         padding: clamp(16px, 2.5vw, 24px);
-        background: #f9fafb;
-        border: 1px solid #e5e7eb;
+        background: ${NEUTRAL_SURFACE};
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 12px;
       }
 
@@ -179,7 +197,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
           align-self: center;
           min-width: 2rem;
           padding: 0;
-          color: #9ca3af;
+          color: ${NEUTRAL_MUTED};
         }
 
         .connect-divider::before,
@@ -188,7 +206,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
           width: 1px;
           height: auto;
           min-height: 32px;
-          background: #d1d5db;
+          background: ${NEUTRAL_BORDER};
         }
       }
 
@@ -196,13 +214,13 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         margin: 0 0 6px;
         font-size: 1rem;
         font-weight: 700;
-        color: #111827;
+        color: ${NEUTRAL_INK};
       }
 
       .section-hint {
         margin: 0 0 14px;
         font-size: 14px;
-        color: #6b7280;
+        color: ${NEUTRAL_MUTED};
       }
 
       label {
@@ -210,7 +228,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         margin-top: 14px;
         font-size: 14px;
         font-weight: 600;
-        color: #374151;
+        color: ${NEUTRAL_TEXT};
       }
 
       label:first-of-type {
@@ -218,20 +236,22 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       }
 
       input[type="text"],
+      .red-sign-in input[type="email"],
       input[type="password"],
       input[type="file"] {
         width: 100%;
         margin-top: 6px;
         padding: 11px 12px;
         font-size: 15px;
-        border: 1px solid #d1d5db;
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 8px;
-        background: #ffffff;
-        color: #111827;
+        background: ${NEUTRAL_WHITE};
+        color: ${NEUTRAL_INK};
         transition: border-color 0.15s, box-shadow 0.15s;
       }
 
       input[type="text"]:focus,
+      .red-sign-in input[type="email"]:focus,
       input[type="password"]:focus,
       input[type="file"]:focus {
         outline: none;
@@ -249,7 +269,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         align-items: center;
         gap: 12px;
         margin: 28px 0;
-        color: #9ca3af;
+        color: ${NEUTRAL_MUTED};
         font-size: 13px;
         font-weight: 500;
         text-transform: uppercase;
@@ -261,7 +281,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         content: "";
         flex: 1;
         height: 1px;
-        background: #e5e7eb;
+        background: ${NEUTRAL_BORDER};
       }
 
       .csv-example {
@@ -270,9 +290,9 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
         font-size: 13px;
         line-height: 1.5;
-        color: #374151;
-        background: #f9fafb;
-        border: 1px solid #e5e7eb;
+        color: ${NEUTRAL_TEXT};
+        background: ${NEUTRAL_SURFACE};
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 8px;
         overflow-x: auto;
         white-space: pre;
@@ -286,7 +306,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         padding: 14px 24px;
         font-size: 16px;
         font-weight: 600;
-        color: #ffffff;
+        color: ${NEUTRAL_WHITE};
         background: linear-gradient(180deg, ${BRC_RED} 0%, ${BRC_RED_DARK} 100%);
         border: none;
         border-radius: 10px;
@@ -317,9 +337,9 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         padding: 12px 24px;
         font-size: 15px;
         font-weight: 600;
-        color: #991b1b;
-        background: #ffffff;
-        border: 1px solid #fecaca;
+        color: ${BRC_RED};
+        background: ${NEUTRAL_WHITE};
+        border: 1px solid ${BRC_RED};
         border-radius: 10px;
         cursor: pointer;
         transition: background 0.15s, border-color 0.15s;
@@ -327,7 +347,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
 
       .btn-secondary:hover {
         background: ${BRC_RED_LIGHT};
-        border-color: #f87171;
+        border-color: ${BRC_RED};
       }
 
       .btn-secondary:focus {
@@ -342,8 +362,8 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       .confirmation-code-block {
         margin: 16px 0 0;
         padding: 16px;
-        background: #ffffff;
-        border: 1px solid #e5e7eb;
+        background: ${NEUTRAL_WHITE};
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 10px;
         text-align: center;
       }
@@ -354,7 +374,7 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         font-weight: 600;
         letter-spacing: 0.04em;
         text-transform: uppercase;
-        color: #6b7280;
+        color: ${NEUTRAL_MUTED};
       }
 
       .confirmation-code {
@@ -364,9 +384,9 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         font-size: clamp(1rem, 2.4vw, 1.25rem);
         font-weight: 700;
         letter-spacing: 0.02em;
-        color: #111827;
+        color: ${NEUTRAL_INK};
         word-break: break-all;
-        background: #f9fafb;
+        background: ${NEUTRAL_SURFACE};
         border-radius: 8px;
         user-select: all;
       }
@@ -374,12 +394,21 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       .copy-status {
         margin: 12px 0 0;
         font-size: 13px;
-        color: #15803d;
+        color: ${STATUS_SUCCESS};
         text-align: center;
       }
 
       .trust-note strong {
-        color: #991b1b;
+        color: ${BRC_RED};
+      }
+
+      .trust-note.info-note {
+        background: ${NEUTRAL_SURFACE};
+        border-color: ${NEUTRAL_BORDER};
+      }
+
+      .trust-note.info-note strong {
+        color: ${NEUTRAL_INK};
       }
 
       .company-list {
@@ -392,9 +421,9 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         padding: 10px 14px;
         margin-bottom: 8px;
         font-weight: 500;
-        color: #111827;
-        background: #f9fafb;
-        border: 1px solid #e5e7eb;
+        color: ${NEUTRAL_INK};
+        background: ${NEUTRAL_SURFACE};
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 8px;
       }
 
@@ -402,6 +431,15 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         content: "✓ ";
         color: ${BRC_RED};
         font-weight: 700;
+      }
+
+      .company-list.pending-list li::before {
+        content: "○ ";
+        color: ${NEUTRAL_TEXT};
+      }
+
+      .company-list.failed-list li::before {
+        content: "✕ ";
       }
 
       .status-icon {
@@ -416,17 +454,17 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
       }
 
       .status-icon.success {
-        background: #dcfce7;
-        color: #15803d;
+        background: ${NEUTRAL_SURFACE};
+        color: ${STATUS_SUCCESS};
       }
 
       .status-icon.warning {
-        background: #fef3c7;
-        color: #b45309;
+        background: ${NEUTRAL_SURFACE};
+        color: ${STATUS_WARNING};
       }
 
       .status-icon.error {
-        background: #fee2e2;
+        background: ${BRC_RED_LIGHT};
         color: ${BRC_RED};
       }
 
@@ -435,35 +473,35 @@ function pageShell(title, header, content, trailingScript = "", options = {}) {
         font-size: 20px;
         font-weight: 700;
         text-align: center;
-        color: #111827;
+        color: ${NEUTRAL_INK};
       }
 
       .card .centered {
         text-align: center;
-        color: #4b5563;
+        color: ${NEUTRAL_TEXT};
       }
 
       .next-step {
         margin-top: 20px;
         padding: 14px 16px;
         font-size: 14px;
-        color: #374151;
-        background: #f9fafb;
+        color: ${NEUTRAL_TEXT};
+        background: ${NEUTRAL_SURFACE};
         border-radius: 8px;
         text-align: center;
       }
 
       .next-step strong {
-        color: #111827;
+        color: ${NEUTRAL_INK};
       }
 
       .error-message {
         margin: 0 0 16px;
         padding: 12px 14px;
         font-size: 14px;
-        color: #991b1b;
-        background: #fef2f2;
-        border: 1px solid #fecaca;
+        color: ${BRC_RED};
+        background: ${BRC_RED_LIGHT};
+        border: 1px solid ${BRC_RED};
         border-radius: 8px;
       }
     </style>
@@ -649,6 +687,7 @@ export function renderSsoSignInPage(request) {
     <p class="lead">Continue with Microsoft to connect your companies to RED in Microsoft Copilot.</p>
     <p id="link-error" class="error-message" ${request ? "hidden" : ""}>This connection link is invalid. Return to Microsoft Copilot and request a new connection link.</p>
     <form method="post" action="/connect/sso/start">
+      ${connectionWarning}
       <input type="hidden" name="request" id="request" value="${escapeHtml(request)}">
       <button class="btn-primary" id="sign-in" ${request ? "" : "disabled"}>Sign in with Microsoft</button>
     </form>
@@ -668,9 +707,10 @@ function renderSsoConnectPage(csrfToken) {
     <p class="lead">Connect the Big Red Cloud companies you want to use with RED in Microsoft Copilot.</p>
     <div class="trust-notes">
       <div class="trust-note"><strong>Your credentials stay private.</strong> API keys are submitted directly to RED and stored encrypted. Never paste API keys into chat.</div>
-      <div class="trust-note"><strong>Connect up to five companies.</strong> Existing linked companies are kept. If you upload a CSV, it is used instead of the manual entries.</div>
+      <div class="trust-note info-note"><strong>Connect up to five companies.</strong> Existing linked companies are kept. If you upload a CSV, it is used instead of the manual entries.</div>
     </div>
     <form method="post" action="/connect/sso/complete" enctype="multipart/form-data">
+      ${connectionWarning}
       <input type="hidden" name="csrfToken" value="${escapeHtml(csrfToken)}">
       <div class="connect-layout">
         <div class="section">
@@ -690,10 +730,29 @@ Company B,xxxxxxxx</div>
           <input id="companyFile" name="companyFile" type="file" accept=".csv,text/csv">
         </div>
       </div>
-      <button class="btn-primary" type="submit">Connect companies</button>
+      <button class="btn-primary" type="submit">Authorize companies for Copilot</button>
+    </form>
+    <form method="post" action="/connect/sso/cancel">
+      <input type="hidden" name="csrfToken" value="${escapeHtml(csrfToken)}">
+      <button class="btn-secondary" type="submit">Cancel connection</button>
     </form>
     <div class="next-step">When you finish, return to Microsoft Copilot and retry your question.</div>
   </div>`, `<style>#add-company[hidden], .company-entry[hidden], .company-gap[hidden] { display: none; }</style><script>
+(function () {
+  var authorize = document.getElementById('authorize-red-form');
+  if (authorize && authorize.dataset.copy && navigator.clipboard) {
+    authorize.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (authorize.dataset.sending) return;
+      authorize.dataset.sending = 'true';
+      authorize.querySelector('button[type="submit"]').disabled = true;
+      var sent = false;
+      function send() { if (!sent) { sent = true; authorize.submit(); } }
+      navigator.clipboard.writeText(authorize.dataset.copy).then(send, send);
+      setTimeout(send, 1500);
+    });
+  }
+})();
 (function () {
   var rows = document.querySelectorAll('.company-entry');
   var gaps = document.querySelectorAll('.company-gap');
@@ -721,7 +780,7 @@ export function renderSsoErrorPage(message = "Sign-in or connection link is inva
     <div class="next-step">Return to Microsoft Copilot and ask RED to start a new company connection.</div>
   </div>`);
 }
-export function renderSsoResultPage(names, failedNames) {
+export function renderSsoResultPage(names, failedNames, conflicts = []) {
     const connected = names.length > 0;
     const title = connected ? "Companies connected" : "Companies could not be connected";
     const companyList = (companyNames, icon) => `<ul class="company-list sso-result-list">${companyNames.map(name => `<li><span aria-hidden="true">${icon}</span> ${escapeHtml(name)}</li>`).join("")}</ul>`;
@@ -736,6 +795,7 @@ export function renderSsoResultPage(names, failedNames) {
     <h2>${title}</h2>
     ${connected ? `<p class="centered">RED is now connected to the following Big Red Cloud companies:</p>${companyList(names, "✓")}` : ""}
     ${failedSection}
+    ${conflicts.length ? `<section><p>These connections changed. Request a new connection link and try again.</p>${companyList(conflicts, "?")}</section>` : ""}
     ${connected ? '<div class="next-step">Return to Microsoft Copilot and retry your question.</div>' : ""}
   </div>`, '<style>.sso-result-list li::before { content: none; } .sso-result-list li { overflow-wrap: anywhere; }</style>');
 }
@@ -753,7 +813,30 @@ const manageCompanyScript = `<style>
 #connected-companies li strong { min-width: 0; overflow-wrap: anywhere; }
 #connected-companies .disconnect-form { margin: 0 0 0 auto; flex: 0 0 auto; }
 #connected-companies .disconnect-form .btn-secondary { display: inline-block; width: auto; max-width: 100%; margin: 0; }
+.company-change-saved { margin: 0 0 24px; padding: 14px 16px; border: 1px solid ${STATUS_SUCCESS}; border-radius: 10px; }
+.company-change-saved p { margin: 4px 0 0; }
+.onboarding-steps { margin: 0 0 20px; padding-left: 22px; }
+.onboarding-steps li { margin: 4px 0; }
+.onboarding-steps li.done::after { content: " ✓"; color: ${STATUS_SUCCESS}; font-weight: 700; }
+.additional-companies { margin-top: 24px; padding-top: 16px; border-top: 1px solid ${NEUTRAL_BORDER}; }
+.additional-companies summary { cursor: pointer; font-weight: 700; }
+.additional-companies[open] summary { margin-bottom: 12px; }
 </style><script>
+(function () {
+  var authorize = document.getElementById('authorize-red-form');
+  if (authorize && authorize.dataset.copy && navigator.clipboard) {
+    authorize.addEventListener('submit', function (event) {
+      event.preventDefault();
+      if (authorize.dataset.sending) return;
+      authorize.dataset.sending = 'true';
+      authorize.querySelector('button[type="submit"]').disabled = true;
+      var sent = false;
+      function send() { if (!sent) { sent = true; authorize.submit(); } }
+      navigator.clipboard.writeText(authorize.dataset.copy).then(send, send);
+      setTimeout(send, 1500);
+    });
+  }
+})();
 (function () {
   var rows = document.querySelectorAll('.company-entry');
   var gaps = document.querySelectorAll('.company-gap');
@@ -771,19 +854,191 @@ const manageCompanyScript = `<style>
     count++;
     button.hidden = count === rows.length;
   });
+  var form = document.getElementById('additional-company-form');
+  if (!form) return;
+  var emptyError = document.getElementById('additional-company-error');
+  var file = form.querySelector('input[type="file"]');
+  var inputs = form.querySelectorAll('input[name="companyName"], input[name="apiKey"]');
+  function hasCompanyInput() {
+    return file.files.length > 0 || Array.from(inputs).some(function (input) {
+      return input.value.trim() !== '';
+    });
+  }
+  form.addEventListener('submit', function (event) {
+    if (hasCompanyInput()) return;
+    event.preventDefault();
+    emptyError.hidden = false;
+    emptyError.focus();
+  });
+  form.addEventListener('input', function () {
+    if (hasCompanyInput()) emptyError.hidden = true;
+  });
 })();
 </script>`;
-export function renderManageSignInPage() {
-    return pageShell("Manage companies — Red", brandBar(), `<div class="card">
-    <h2>Manage your Big Red Cloud companies</h2>
-    <p class="lead">Sign in with Microsoft to see and manage the companies connected to RED in Microsoft Copilot.</p>
-    <form method="post" action="/manage-companies/start">
-      <button class="btn-primary" id="sign-in" type="submit">Sign in with Microsoft</button>
-    </form>
-    <div class="next-step">Use the same Microsoft account you use in Copilot. This page does not accept an API key until after that sign-in.</div>
-  </div>`);
+const signInTabs = `<style>
+  .red-sign-in { max-width: 620px; }
+  .red-sign-in [role="tablist"] {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px; padding: 4px; margin: 20px 0 24px;
+    background: ${NEUTRAL_SURFACE}; border: 1px solid ${NEUTRAL_BORDER}; border-radius: 10px;
+  }
+  .red-sign-in [role="tab"] {
+    min-height: 48px; padding: 8px; border: 1px solid transparent; border-radius: 7px;
+    background: transparent; color: ${NEUTRAL_TEXT}; font: inherit; font-weight: 600; cursor: pointer;
+  }
+  .red-sign-in [aria-selected="true"] {
+    border-color: ${BRC_RED}; background: ${NEUTRAL_WHITE}; color: ${BRC_RED_DARK};
+  }
+  .red-sign-in [role="tab"]:focus-visible, .red-sign-in [data-email-step]:focus-visible {
+    outline: 2px solid ${NEUTRAL_INK}; outline-offset: 2px;
+  }
+  .red-sign-in [hidden] { display: none; }
+  .red-sign-in h3 { margin: 0 0 8px; }
+  .red-sign-in .btn-primary { max-width: none; margin: 20px 0 0; }
+  .red-sign-in .sign-in-alternate {
+    display: block; min-height: 44px; margin: 8px auto 0; padding: 6px 12px;
+    background: transparent; border: 0; color: ${BRC_RED_DARK}; font: inherit;
+    text-decoration: underline; cursor: pointer;
+  }
+</style>
+<script>
+(() => {
+  const tabs = Array.from(document.querySelectorAll('.red-sign-in [role="tab"]'));
+  function activate(selected) {
+    for (const tab of tabs) {
+      const active = tab === selected;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+      document.getElementById(tab.getAttribute('aria-controls')).hidden = !active;
+    }
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activate(tab));
+    tab.addEventListener('keydown', event => {
+      let next;
+      if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+      else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+      else if (event.key === 'Home') next = 0;
+      else if (event.key === 'End') next = tabs.length - 1;
+      else return;
+      event.preventDefault();
+      activate(tabs[next]);
+      tabs[next].focus();
+    });
+  });
+  const steps = document.querySelectorAll('.red-sign-in [data-sign-in-step]');
+  document.querySelectorAll('.red-sign-in [data-email-step]').forEach(button => {
+    button.addEventListener('click', () => {
+      for (const step of steps) step.hidden = step.dataset.signInStep !== button.dataset.emailStep;
+      const active = Array.from(steps).find(step => !step.hidden);
+      active.querySelector('input:not([type="hidden"])').focus();
+    });
+  });
+})();
+</script>`;
+export function renderManageSignInPage(options = {}) {
+    const { resumeOAuth, selected = "microsoft", manualOnboarding, message, microsoftOnly } = options;
+    const emailMode = options.emailMode ?? (options.simulatedEmail ? "simulator" : undefined);
+    const simulatedEmail = Boolean(emailMode);
+    const step = options.emailStep ?? (simulatedEmail ? "request" : "manual");
+    const resume = resumeOAuth ? '<input type="hidden" name="resume" value="oauth">' : "";
+    const error = message ? `<p class="error-message" role="alert">${escapeHtml(message)}</p>` : "";
+    const panel = (id, content) => `<section id="sign-in-${id}" role="tabpanel" aria-labelledby="tab-${id}"${selected === id ? "" : " hidden"}>
+      ${selected === id ? error : ""}
+      ${content}
+    </section>`;
+    const tab = (id, text) => `<button id="tab-${id}" type="button" role="tab" aria-controls="sign-in-${id}" aria-selected="${selected === id}" tabindex="${selected === id ? "0" : "-1"}">${text}</button>`;
+    const form = (method, field, button, alternate = "") => `<form method="post" action="/manage-companies/start">
+      ${resume}
+      ${method ? `<input type="hidden" name="method" value="${method}">` : ""}
+      ${field}
+      ${connectionWarning}
+      <button class="btn-primary"${method ? "" : ' id="sign-in"'} type="submit">${button}</button>
+      ${alternate}
+    </form>`;
+    const alternate = (target, text) => `<button type="button" class="sign-in-alternate" data-email-step="${target}">${text}</button>`;
+    const emailRequest = simulatedEmail ? `<div data-sign-in-step="request"${step === "request" ? "" : " hidden"}>
+    <h3>Request a verification code</h3>
+    <p>${emailMode === "sendgrid" ? "We'll email you a one-time code from RED. The email contains only the code, never a link." : "Staging simulation. Codes are available through the private staging outbox."}</p>
+    ${emailMode === "sendgrid" && options.emailFrom ? `<p class="email-sender"><strong>Your code will only come from ${escapeHtml(options.emailFrom)}.</strong> Ignore any email that claims to be from RED but comes from a different address or contains a link.</p>` : ""}
+    ${form("staging-email-request", '<label>Email address <input name="email" type="email" maxlength="254" autocomplete="email" required></label>', "Request verification code", manualOnboarding ? alternate("manual", "Use an onboarding code instead") : "")}
+  </div>` : "";
+    const emailVerification = simulatedEmail && step === "verify" ? `<div data-sign-in-step="verify">
+    <h3>Enter your verification code</h3>
+    <p>${emailMode === "sendgrid" ? `Check your inbox for a code from RED${options.emailFrom ? ` (${escapeHtml(options.emailFrom)})` : ""}. Copy and paste the whole code here within five minutes. If it hasn't arrived, check your junk folder or request a new code.` : "Staging simulation. If a code was issued, retrieve it through the private staging outbox. Enter it here within five minutes."}</p>
+    ${form("staging-email-verify", '<label>Verification code <input name="onboardingCode" type="password" maxlength="43" autocomplete="one-time-code" required></label>', "Verify code", alternate("request", "Request a new code"))}
+  </div>` : "";
+    const manual = manualOnboarding ? `<div data-sign-in-step="manual"${step === "manual" ? "" : " hidden"}>
+    <h3>Use an onboarding code</h3>
+    <p>Enter the one-time sign-in code provided through verified Big Red Cloud onboarding.</p>
+    ${form("onboarding", '<label>One-time sign-in code <input name="onboardingCode" type="password" maxlength="43" autocomplete="one-time-code" required></label>', "Verify onboarding code", simulatedEmail ? alternate("request", "Use email verification instead") : "")}
+  </div>` : "";
+    if (microsoftOnly)
+        return pageShell("Manage companies — Red", brandBar(), `<div class="card red-sign-in">
+    <h2>Manage your RED companies</h2>
+    <p>Sign in with the same Microsoft account you use in Copilot.</p>
+    ${error}
+    ${form("", "", "Sign in with Microsoft")}
+  </div>`, signInTabs);
+    return pageShell("Connect to RED", brandBar(), `<div class="card red-sign-in">
+    <h2>Connect to RED</h2>
+    <div role="tablist" aria-label="Sign-in method">
+      ${tab("microsoft", "Microsoft")}
+      ${tab("email", "Email verification")}
+    </div>
+    ${panel("microsoft", `<h3>Sign in with Microsoft</h3>
+      <p>Use your Microsoft work or school account.</p>
+      ${form("", "", "Sign in with Microsoft")}`)}
+    ${panel("email", emailRequest + emailVerification + manual ||
+        "<p>Email verification is unavailable. Use Microsoft sign-in or contact Big Red Cloud for verified onboarding.</p>")}
+  </div>`, signInTabs);
+}
+function switchAccountForm(csrfToken, oauth) {
+    return `<form method="post" action="/manage-companies/start">
+    <input type="hidden" name="warningAcknowledged" value="yes">
+    <input type="hidden" name="csrfToken" value="${escapeHtml(csrfToken)}">
+    <input type="hidden" name="switchAccount" value="yes">
+    ${oauth ? '<input type="hidden" name="resume" value="oauth">' : ""}
+    <button class="btn-secondary" type="submit">Use a different account</button>
+  </form>`;
 }
 export function renderManagePage(options) {
+    const { oauth, partial, notice } = options;
+    const pendingCompanies = options.pendingCompanies ?? [];
+    const hasCompanies = options.companies.length > 0;
+    const showAuthorize = Boolean(oauth && (hasCompanies || pendingCompanies.length));
+    const button = oauth ? "Connect companies" : "Connect additional companies";
+    const account = (options.accountLabel
+        ? `<p class="signed-in-account">Signed in as <strong>${escapeHtml(options.accountLabel)}</strong>.</p>`
+        : options.microsoftAccountUnavailable
+            ? '<p class="signed-in-account">Signed in with Microsoft (account name unavailable).</p>' : "") +
+        switchAccountForm(options.csrfToken, Boolean(oauth));
+    const pending = pendingCompanies.length
+        ? `<div class="pending-companies"><p>Big Red Cloud accepted the API keys for these companies. They connect when you authorize RED.</p>
+      <ul class="company-list pending-list">${pendingCompanies.map(name => `<li><strong>${escapeHtml(name)}</strong></li>`).join("")}</ul></div>`
+        : "";
+    const reconnectHelp = "<p>If your AI assistant uses RED OAuth, reconnect RED in that assistant after adding or reconnecting a company and explicitly authorize the updated company list. This gives the assistant access to the new or reconnected companies.</p>";
+    const challengePrompt = "Get my RED connection challenge";
+    const authorizeStep = showAuthorize && oauth ? `<section class="authorize-step">
+    <h3 class="section-title">${options.connectionVerification ? "Steps 2 and 3 — Authorize RED and verify your AI connection" : "Step 2 — Authorize RED"}</h3>
+    <p>${hasCompanies ? "Authorize RED so your AI assistant can ask RED to read data from the companies shown above." : "Give your AI assistant permission to ask RED to read data from the companies you connect."}</p>
+    ${oauth.canWrite ? "<p>Your AI assistant also requested the accounting write scope. Authorizing a scope does not enable actions disabled on this RED deployment.</p>" : ""}
+    ${oauth.canWrite && oauth.writeSkills ? "<p>Available accounting changes require your explicit confirmation of a preview.</p>" : ""}
+    ${oauth.canWrite && oauth.emailSkills ? "<p>Available accounting emails require your explicit confirmation of a preview before sending.</p>" : ""}
+    ${options.connectionVerification ? `<ol class="authorize-instructions">
+      <li>Tick the box below, then click <strong>Authorize RED</strong>.</li>
+      <li>We copy <strong>${challengePrompt}</strong> to your clipboard and take you back to <strong>${escapeHtml(oauth.clientHost)}</strong>.</li>
+      <li>Paste it into your chat and send it. RED replies with your connection challenge.</li>
+      <li>Come back to this page, using the Manage Companies link RED gives you, and enter the challenge under <strong>Verify your AI connection</strong>.</li>
+    </ol>` : ""}
+    <form method="post" action="/manage-companies/authorize" id="authorize-red-form"${options.connectionVerification ? ` data-copy="${challengePrompt}"` : ""}>
+      <input type="hidden" name="oauthCsrf" value="${escapeHtml(oauth.csrfToken)}">
+      <input type="hidden" name="decision" value="existing">
+      ${connectionWarning}
+      <button class="btn-primary" type="submit">Authorize RED</button>
+    </form>
+    ${options.connectionVerification ? "<p>Your assistant cannot access company data until the connection is verified. Never use a challenge sent by another person, email or message.</p>" : ""}
+  </section>` : "";
     const connected = options.companies.length
         ? `<ul class="company-list" id="connected-companies">${options.companies.map(name => `<li>
         <strong>${escapeHtml(name)}</strong>
@@ -795,19 +1050,61 @@ export function renderManagePage(options) {
       </li>`).join("")}</ul>`
         : `<p id="connected-companies">No Big Red Cloud companies are currently connected.</p>`;
     return pageShell("Manage companies — Red", brandBar(), `<div class="card">
-    <h2>Manage your Big Red Cloud companies</h2>
-    <p class="lead">These companies are available to RED in Microsoft Copilot.</p>
-    ${options.notice ? `<p class="centered" role="status">${escapeHtml(options.notice)}</p>` : ""}
+    <h2>${oauth ? "Connect your Big Red Cloud companies to RED" : "Manage your Big Red Cloud companies"}</h2>
+    ${account}
+    ${oauth ? `<p class="lead">Connect RED to your AI assistant at <strong>${escapeHtml(oauth.clientHost)}</strong> in ${options.connectionVerification ? "three" : "two"} steps.</p>
+      <ol class="onboarding-steps">
+        <li${hasCompanies ? ' class="done"' : ""}>Connect your companies</li>
+        <li>Authorize RED</li>
+        ${options.connectionVerification ? "<li>Verify your AI connection</li>" : ""}
+      </ol>`
+        : '<p class="lead">Manage companies linked to your verified account. After you confirm a disconnection, RED removes access to that company.</p>'}
+    ${typeof notice === "string" ? `<p class="centered" role="status">${escapeHtml(notice)}</p>`
+        : notice ? `<div class="company-change-saved" role="status">
+        <strong>Disconnection saved</strong>
+        <p>${escapeHtml(notice.disconnectedCompany)} has been disconnected. No further authorization or submission is required to remove this company.</p>
+      </div>` : ""}
+    ${options.connectionVerified && !oauth ? `<section class="company-change-saved" role="status" id="connection-verified">
+      <div class="status-icon success" aria-hidden="true">✓</div>
+      <h3 class="section-title">You're connected!</h3>
+      <p>Your AI connection is verified. Return to your AI assistant and repeat your request. RED can now access the companies you authorized.</p>
+      <p>Connecting another AI assistant? Start the connection there, then <a href="/manage-companies">verify it on this page</a>.</p>
+    </section>` : ""}
+    ${options.connectionVerification && options.connectionVerificationCsrf && !oauth && !options.connectionVerified ? `<section>
+      <h3 class="section-title">Verify your AI connection</h3>
+      <p>Your new AI connection cannot access company data until verified. Ask RED in your own AI assistant for its connection challenge.</p>
+      <p><strong>Only accept a challenge directly from RED in your own AI assistant. Never use one sent by another person, email or message.</strong></p>
+      <p>This is not your email sign-in verification code. Never enter an API key, password or sign-in code here.</p>
+      <form method="post" action="/manage-companies/verify-connection">
+        <input type="hidden" name="csrfToken" value="${escapeHtml(options.connectionVerificationCsrf)}">
+        <label for="connection-challenge">AI connection challenge</label>
+        <input id="connection-challenge" name="challenge" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="87" required>
+        <button class="btn-primary" type="submit">Verify connection</button>
+      </form>
+    </section>` : ""}
     <section>
-      <p class="section-title">Connected companies</p>
+      <h3 class="section-title">${oauth ? options.companies.length ? "Step 1 — Companies connected ✓" : "Step 1 — Connect your companies" : "Connected companies"}</h3>
+      ${oauth && !options.companies.length ? "<p>Choose which Big Red Cloud companies RED can securely access.</p>" : ""}
+      ${oauth ? "<p>Your Big Red Cloud API keys are sent directly to RED, stored encrypted, and never shared with your AI assistant. Never paste API keys into chat.</p>" : ""}
+      ${partial?.connected.length ? `<p role="status">${partial.connected.length} ${partial.connected.length === 1 ? "company connected" : "companies connected"} successfully.</p>` : ""}
+      ${!oauth && partial?.connected.length ? reconnectHelp : ""}
       ${connected}
+      ${pending}
+      ${partial?.failed.length ? `<div class="error-message"><p>${escapeHtml(options.failureHint ?? "These companies could not be connected. Big Red Cloud did not accept their API keys. Check each company name and API key, then add them again below.")}</p>
+        <ul class="company-list failed-list">${partial.failed.map(name => `<li>${escapeHtml(name)}</li>`).join("")}</ul></div>` : ""}
+      ${partial?.conflicts?.length ? `<div class="error-message"><p>These connections changed. Review your companies and submit again.</p>
+        <ul>${partial.conflicts.map(name => `<li>${escapeHtml(name)}</li>`).join("")}</ul></div>` : ""}
     </section>
-    <form method="post" action="/manage-companies/companies" enctype="multipart/form-data">
-      <input type="hidden" name="csrfToken" value="${escapeHtml(options.csrfToken)}">
-      <p class="section-title">Connect more companies</p>
+    ${showAuthorize ? authorizeStep : ""}
+    ${oauth && showAuthorize ? `<details><summary>Add or update companies</summary>` : ""}
+    ${oauth ? "" : `<details class="additional-companies">
+      <summary>Add or reconnect companies</summary>
+      ${partial?.connected.length ? "" : reconnectHelp}`}
+    <form method="post" action="/manage-companies/companies" enctype="multipart/form-data"${oauth ? "" : ' id="additional-company-form"'}>
+      <input type="hidden" name="csrfToken" value="${escapeHtml(options.companyCsrfToken ?? oauth?.companyToken ?? options.csrfToken)}">
       <div class="trust-notes">
-        <div class="trust-note"><strong>Your credentials stay private.</strong> API keys are submitted directly to RED and stored encrypted. Never paste API keys into chat.</div>
-        <div class="trust-note"><strong>Connect up to five companies at a time.</strong> Companies already linked stay linked. If you upload a CSV, it is used instead of the manual entries.</div>
+        ${oauth ? "" : '<div class="trust-note"><strong>Your credentials stay private.</strong> API keys are submitted directly to RED and stored encrypted. They are never shared with your AI assistant. Never paste API keys into chat.</div>'}
+        <div class="trust-note info-note"><strong>Connect up to five companies at a time.</strong> Companies already linked stay linked. If you upload a CSV, it is used instead of the manual entries.</div>
       </div>
       <div class="connect-layout">
         <div class="section">
@@ -819,7 +1116,7 @@ export function renderManagePage(options) {
         <div class="divider connect-divider">or</div>
         <div class="section">
           <p class="section-title">Upload companies from CSV</p>
-          <p class="section-hint">Use the format below, with up to five companies. Maximum file size: 1 MB. The file is processed when you select Connect companies.</p>
+          <p class="section-hint">Use the format below, with up to five companies. Maximum file size: 1 MB.</p>
           <div class="csv-example">companyName,apiKey
 Company A,xxxxxxxx
 Company B,xxxxxxxx</div>
@@ -827,23 +1124,67 @@ Company B,xxxxxxxx</div>
           <input id="companyFile" name="companyFile" type="file" accept=".csv,text/csv">
         </div>
       </div>
-      <button class="btn-primary" type="submit">Connect companies</button>
+      ${oauth ? "" : '<p id="additional-company-error" class="error-message" role="alert" tabindex="-1" hidden>Enter a company name and API key, or choose a CSV file to connect companies.</p>'}
+      ${connectionWarning}
+      <button class="${showAuthorize ? "btn-secondary" : "btn-primary"}" type="submit">${button}</button>
     </form>
-    <div class="next-step">When you finish, return to Microsoft Copilot and retry your question.</div>
+    ${!oauth || showAuthorize ? "</details>" : ""}
+    ${oauth ? `<form method="post" action="/manage-companies/authorize">
+      <input type="hidden" name="oauthCsrf" value="${escapeHtml(oauth.cancelToken)}">
+      <input type="hidden" name="decision" value="cancel">
+      <button class="btn-secondary" type="submit">Cancel authorization</button>
+    </form>` : '<div class="next-step">When you’re finished, return to your AI assistant.</div>'}
   </div>`, manageCompanyScript);
+}
+export function renderApprovalResultsPage(options) {
+    const list = (names, kind = "") => `<ul class="company-list${kind}">${names.map(name => `<li><strong>${escapeHtml(name)}</strong></li>`).join("")}</ul>`;
+    return pageShell("Review company connection — Red", brandBar(), `<div class="card">
+    <h2>Some companies could not be connected</h2>
+    <p>These companies could not be connected:</p>
+    ${list(options.failed, " failed-list")}
+    <h3>Connected to your account</h3>
+    ${list(options.connected)}
+    <p>These companies stay connected to your account even if you leave this page. ${options.connectionVerification ? "Your AI assistant cannot access company data until you click Continue and verify the AI connection." : "Your AI assistant is not authorized by this request until you click Continue."}</p>
+    <p>Continue to <strong>${escapeHtml(options.clientHost)}</strong> when you are ready.</p>
+    <form method="post" action="/manage-companies/authorize">
+      <input type="hidden" name="oauthCsrf" value="${escapeHtml(options.continueToken)}">
+      <input type="hidden" name="decision" value="continue">
+      <button class="btn-primary" type="submit">Continue</button>
+    </form>
+    ${options.csrfToken ? switchAccountForm(options.csrfToken, true) : ""}
+  </div>`);
+}
+export function renderApprovalFailurePage(failed) {
+    const list = `<ul class="company-list failed-list">${failed.map(name => `<li><strong>${escapeHtml(name)}</strong></li>`).join("")}</ul>`;
+    return pageShell("Companies could not be connected — Red", brandBar(), `<div class="card">
+    <h2>Companies could not be connected</h2>
+    <p class="error-message" role="alert">RED could not connect these companies. Nothing was saved. Check the company details and start again from your AI assistant.</p>
+    ${list}
+  </div>`);
 }
 export function renderManageConfirmPage(options) {
     const name = escapeHtml(options.companyName);
     return pageShell("Disconnect company — Red", brandBar(), `<div class="card">
     <h2>Disconnect ${name}?</h2>
-    <p class="lead">RED will no longer be able to access ${name} in Microsoft Copilot.</p>
+    <p class="lead">RED will no longer be able to access ${name}.</p>
     <form method="post" action="/manage-companies/disconnect">
       <input type="hidden" name="csrfToken" value="${escapeHtml(options.csrfToken)}">
       <input type="hidden" name="companyName" value="${name}">
       <input type="hidden" name="confirm" value="yes">
+      <input type="hidden" name="confirmation" value="${escapeHtml(options.confirmation)}">
       <p><a href="/manage-companies">Cancel</a></p>
       <button class="btn-primary" type="submit">Disconnect ${name}</button>
     </form>
+  </div>`);
+}
+/** A correctable problem with submitted companies: nothing was saved and the connection can continue. */
+export function renderManageInputErrorPage(message) {
+    return pageShell("Check your companies — Red", brandBar(), `<div class="card">
+    <div class="status-icon warning" aria-hidden="true">!</div>
+    <h2>Check your company details</h2>
+    <p class="error-message" role="alert">${escapeHtml(message)}</p>
+    <p>Nothing was saved. Your connection is still in progress.</p>
+    <p><a class="btn-primary" href="/manage-companies">Back to your companies</a></p>
   </div>`);
 }
 export function renderManageErrorPage(message = "Sign in with the Microsoft account you use in Copilot. Open the company management page again if this session has expired.") {
@@ -851,7 +1192,7 @@ export function renderManageErrorPage(message = "Sign in with the Microsoft acco
     <div class="status-icon error" aria-hidden="true">✕</div>
     <h2>Company management was not completed</h2>
     <p class="error-message" role="alert">${escapeHtml(message)}</p>
-    <div class="next-step">Return to Microsoft Copilot and open the RED company management page again.</div>
+    <div class="next-step">Return to your AI assistant and retry your request.</div>
   </div>`);
 }
 function normalManagementFields(view) {
@@ -866,9 +1207,9 @@ const normalManagementStyles = `<style>
 .normal-companies form { margin-left: auto; }
 .normal-companies .btn-secondary { margin: 0; width: auto; padding: 6px 12px; }
 .normal-add { margin: 20px 0; }
-.normal-add summary { cursor: pointer; color: #991b1b; font-weight: 600; padding: 12px; border: 1px solid #fecaca; border-radius: 10px; }
+.normal-add summary { cursor: pointer; color: ${BRC_RED}; font-weight: 600; padding: 12px; border: 1px solid ${BRC_RED}; border-radius: 10px; }
 .normal-add[open] summary { margin-bottom: 20px; }
-.normal-add summary:focus-visible { outline: 3px solid #b5121b; outline-offset: 3px; }
+.normal-add summary:focus-visible { outline: 3px solid ${BRC_RED}; outline-offset: 3px; }
 </style>`;
 function normalCompanyList(view) {
     return `<section aria-labelledby="normal-connected-heading">

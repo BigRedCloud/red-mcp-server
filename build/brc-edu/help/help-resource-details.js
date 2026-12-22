@@ -1,3 +1,4 @@
+import { formattedPublicContent, publicTextBlock } from "../../public_tool_content.js";
 import { loadCustomerDocsForHelpSearch } from "../customer-docs/customer-docs-index-store.js";
 import { createConfiguredFreshdeskIndexContainer, loadFreshdeskArticlesIndex, } from "../freshdesk/freshdesk-index-store.js";
 import { freshdeskArticleIdsMatch, normalizeFreshdeskArticleId, } from "../freshdesk/freshdesk-catalog-types.js";
@@ -598,9 +599,10 @@ export function helpResourceDetailResponse(payload, images) {
         }
         content.push({
             type: "image",
+            [formattedPublicContent]: true,
             data: image.data,
             mimeType: image.mimeType,
         });
     }
-    return { content };
+    return { content: content.map((part, index) => index > 0 && part.type === "text" ? publicTextBlock(part.text) : part) };
 }

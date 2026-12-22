@@ -1,6 +1,6 @@
 {
   "name": "brc-company-mcp-server",
-  "version": "1.8.0",
+  "version": "2.0.0",
   "description": "Customer-ready Big Red Cloud MCP server for Cursor, Claude and other MCP clients.",
   "type": "module",
   "files": [
@@ -36,19 +36,24 @@
   },
   "dependencies": {
     "@azure/cosmos": "^4.9.3",
+    "@azure/identity": "4.14.1",
     "@azure/monitor-opentelemetry": "^1.18.2",
+    "@azure/monitor-opentelemetry-exporter": "1.0.0-beta.44",
     "@azure/storage-blob": "^12.33.0",
-    "@modelcontextprotocol/sdk": "latest",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@opentelemetry/core": "2.9.0",
+    "@opentelemetry/resources": "2.9.0",
+    "@opentelemetry/sdk-trace-base": "2.9.0",
     "cheerio": "^1.2.0",
     "cors": "^2.8.6",
     "csv-parse": "^7.0.1",
     "dotenv": "latest",
     "express": "^5.2.1",
     "jose": "^6.2.3",
-    "multer": "^2.2.0",
+    "multer": "2.5.0",
     "readline-sync": "^1.4.10",
     "typescript": "latest",
-    "zod": "latest"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",

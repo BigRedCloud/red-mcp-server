@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { describeWriteStatusForUser, getCredentialForCompany, RED_ACTIVITY_SCOPE_INSTRUCTION, } from "./shared.js";
-import { FRESH_CONNECTION_ASSISTANT_GUIDANCE } from "./auth/connection_wording.js";
+import { FRESH_CONNECTION_ASSISTANT_GUIDANCE, oauthCompanyAccessGuidance } from "./auth/connection_wording.js";
 test("201 is described as created successfully without an HTTP code", () => {
     const text = describeWriteStatusForUser(201);
     assert.equal(text, "created successfully");
@@ -44,4 +44,11 @@ test("Red activity scope instruction excludes unrelated chat history", () => {
     assert.match(RED_ACTIVITY_SCOPE_INSTRUCTION, /Mistral debugging/);
     assert.match(RED_ACTIVITY_SCOPE_INSTRUCTION, /coding work/);
     assert.match(RED_ACTIVITY_SCOPE_INSTRUCTION, /unless the user explicitly asks for broader chat history/);
+});
+test("Claude reconnect guidance gives disconnect and connect steps instead of Reconnect", () => {
+    const claude = oauthCompanyAccessGuidance("https://red.example.test/manage-companies", "claude");
+    assert.match(claude, /disconnect RED, then connect it again and approve the companies you want to use/);
+    assert.match(claude, /RED may then ask you to verify the new connection/);
+    assert.doesNotMatch(claude, /reconnect RED\.|If Reconnect isn’t available/);
+    assert.match(oauthCompanyAccessGuidance("https://red.example.test/manage-companies", "chatgpt"), /reconnect RED\. If Reconnect isn’t available/);
 });

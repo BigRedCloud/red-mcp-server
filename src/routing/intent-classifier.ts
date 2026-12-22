@@ -22,11 +22,15 @@ import {
   HELP_MODE_PREFERRED_TOOLS,
 } from "../brc-edu/help/help-mode.js";
 import {
+  resolveProseTarget,
   resolveActionWorkflow,
   resolveWorkflowFromMessage,
+  resolveExplicitToolIntent,
+  isMixedCustomerCashReceiptRequest,
   type ActionWorkflow,
 } from "./action-workflow-registry.js";
 import { isCorrectionIntent } from "./correction-intent.js";
+import { maskAssignedFieldValues } from "./field-assignment-text.js";
 
 export type RequestRouteMode =
   | "action"
@@ -58,6 +62,7 @@ const CONNECTION_PATTERNS: RegExp[] = [
 ];
 
 const READ_PATTERNS: RegExp[] = [
+  /^\s*tell\s+me\s+how\s+many\b/i,
   /^\s*(?:please\s+)?(?:list|show|get|find|fetch|lookup|look\s+up)\b.{0,40}\b(?:customers?|suppliers?|invoices?|quotes?|balances?|transactions?|payments?|receipts?|reports?|bank\s+accounts?)\b/i,
   /^\s*(?:what(?:'s| is)|show\s+me)\b.{0,40}\b(?:balance|turnover|aged\s+debt|outstanding)\b/i,
   /^\s*(?:run|show|get)\b.{0,20}\b(?:report|vat\s+return|trial\s+balance|nominal)\b/i,
@@ -81,6 +86,9 @@ function isConnectionIntent(message: string): boolean {
 }
 
 function isReadIntent(message: string): boolean {
+  // A phrasal deletion verb is not a generic "get" lookup. Help/correction
+  // and conflicting-action detection still run before this check.
+  if (/^\s*(?:please\s+)?get\s+rid\s+of\b/i.test(message)) return false;
   return READ_PATTERNS.some((pattern) => pattern.test(message.trim()));
 }
 
@@ -101,6 +109,7 @@ export function classifyRequestIntent(
 ): IntentClassification {
   const originalMessage = typeof userMessage === "string" ? userMessage : "";
   const trimmed = originalMessage.replace(/^\s+/, "").trim();
+  const routingText = maskAssignedFieldValues(trimmed);
 
   if (!trimmed) {
     return {
@@ -114,7 +123,7 @@ export function classifyRequestIntent(
     };
   }
 
-  const redHelp = detectRedHelpCommand(trimmed);
+  const redHelp = detectRedHelpCommand(routingText);
   if (redHelp.isHelpMode) {
     const cleanedQuery = redHelp.cleanedQuery || trimmed;
     const allowCompanyConnectionTool =
@@ -130,7 +139,7 @@ export function classifyRequestIntent(
     };
   }
 
-  if (isHowToHelpPhrase(trimmed)) {
+  if (isHowToHelpPhrase(routingText)) {
     return {
       mode: "help",
       cleanedQuery: trimmed,
@@ -142,7 +151,7 @@ export function classifyRequestIntent(
     };
   }
 
-  if (isConnectionIntent(trimmed)) {
+  if (isConnectionIntent(routingText)) {
     return {
       mode: "connection",
       cleanedQuery: trimmed,
@@ -157,7 +166,7 @@ export function classifyRequestIntent(
     };
   }
 
-  if (isCorrectionIntent(trimmed)) {
+  if (isCorrectionIntent(routingText)) {
     return {
       mode: "correction",
       cleanedQuery: trimmed,
@@ -169,7 +178,16 @@ export function classifyRequestIntent(
     };
   }
 
-  if (isReadIntent(trimmed)) {
+  const explicit = resolveExplicitToolIntent(routingText);
+  if (explicit.conflict || (!explicit.mentioned && resolveProseTarget(routingText).conflict)) {
+    return {
+      mode: "unknown", cleanedQuery: trimmed, originalMessage: trimmed,
+      reason: !explicit.mentioned && isMixedCustomerCashReceiptRequest(routingText) ? "mixed_customer_cash_receipt_actions" : "conflicting_explicit_actions", blockTransactionalTools: true,
+      preferredTools: [], allowCompanyConnectionTool: false,
+    };
+  }
+
+  if (isReadIntent(routingText) && !explicit.mentioned) {
     return {
       mode: "read",
       cleanedQuery: trimmed,
@@ -181,8 +199,19 @@ export function classifyRequestIntent(
     };
   }
 
-  if (isActionIntent(trimmed)) {
-    const workflow = resolveActionWorkflow(trimmed);
+  if (isActionIntent(routingText)) {
+    const workflow = resolveActionWorkflow(routingText);
+    if (!workflow && isMixedCustomerCashReceiptRequest(routingText) && !resolveWorkflowFromMessage(routingText)) {
+      return {
+        mode: "unknown",
+        cleanedQuery: trimmed,
+        originalMessage: trimmed,
+        reason: "mixed_customer_cash_receipt_actions",
+        blockTransactionalTools: true,
+        preferredTools: [],
+        allowCompanyConnectionTool: false,
+      };
+    }
     if (workflow && workflow.preferredTools.length > 0) {
       return {
         mode: "action",

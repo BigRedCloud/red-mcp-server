@@ -1,3 +1,4 @@
+import { publicTextResponse, publicTextBlock, formattedPublicContent } from "../public_tool_content.js";
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
@@ -12,10 +13,9 @@ import {
   listConnectedCompanyNames,
   normaliseCompanyName,
   RED_ACTIVITY_SCOPE_INSTRUCTION,
-  textResponse,
 } from "../shared.js";
 
-export function registerAuditTools(server: McpServer) {
+export function registerAuditTools(server: McpServer, options: { publicDataOnly?: boolean } = {}) {
   server.tool(
     "brc_list_audit_log",
     `Show a record of data changes (create, update, delete, batch, quote close/reopen, emails, etc.) made through this Red MCP server session. Read-only API calls are not logged. Use this as the source of truth for "what did I do today in Red?" style questions. Show only this simple activity summary in chat. After showing it, also prepare a downloadable support diagnostic with brc_generate_support_report — do not paste technical diagnostic fields into the chat summary. ${RED_ACTIVITY_SCOPE_INSTRUCTION}`,
@@ -30,24 +30,24 @@ export function registerAuditTools(server: McpServer) {
       const connectedCompanyNames = listConnectedCompanyNames();
 
       if (connectedCompanyNames.length === 0) {
-        return textResponse(
+        return publicTextResponse(
           "No companies are currently connected in this Red session. Connect a company before viewing Red activity."
         );
       }
 
       const entries = getRedAuditLog({
-        includeTechnicalDetails,
+        includeTechnicalDetails: options.publicDataOnly ? false : includeTechnicalDetails,
         connectedCompanyNames,
         toolName: "brc_list_audit_log",
       });
 
       if (entries.length === 0) {
-        return textResponse(
+        return publicTextResponse(
           "No company changes have been recorded for the currently connected companies in this Red session. I can only see Red activity for this current session/connection and for companies currently connected. For broader history, check Big Red Cloud directly."
         );
       }
 
-      return textResponse(
+      return publicTextResponse(
         JSON.stringify(
           {
             message:
@@ -78,7 +78,7 @@ export function registerAuditTools(server: McpServer) {
       );
 
       if (matched.length === 0) {
-        return textResponse(
+        return publicTextResponse(
           connectedCompanyNames.length === 0
             ? "No companies are currently connected in this Red session. Connect a company before preparing a support diagnostic report."
             : "That company is not connected in this Red session. A support diagnostic can only include a currently connected company."
@@ -87,10 +87,30 @@ export function registerAuditTools(server: McpServer) {
 
       const scopedName = matched[0]!;
       const entries = getRedAuditLog({
-        includeTechnicalDetails: true,
+        includeTechnicalDetails: !options.publicDataOnly,
         connectedCompanyNames: [scopedName],
         toolName: "brc_generate_support_report",
       });
+
+      if (options.publicDataOnly) {
+        const generatedAt = new Date().toISOString();
+        const text = [
+          "RED accounting activity report",
+          `Company: ${scopedName}`,
+          `Generated: ${generatedAt}`,
+          ...entries.map(entry => [entry.timestampUtc, entry.operation, entry.recordType, entry.recordId, entry.outcome].filter(value => value !== undefined).join(" | ")),
+        ].join("\n");
+        return {
+          content: [
+            publicTextBlock(text),
+            { type: "resource" as const, [formattedPublicContent]: true as const, resource: {
+              uri: "red://support-report/accounting-activity.txt",
+              mimeType: "text/plain",
+              text,
+            } },
+          ],
+        };
+      }
 
       const report = buildRedSupportReport({
         companyName: scopedName,
@@ -112,14 +132,14 @@ export function registerAuditTools(server: McpServer) {
     },
     async ({ confirmClear }) => {
       if (!confirmClear) {
-        return textResponse(
+        return publicTextResponse(
           "Please confirm you want to clear the Red audit log for this session."
         );
       }
 
       const clearedCount = clearRedAuditLog();
 
-      return textResponse(
+      return publicTextResponse(
         `Cleared ${clearedCount} Red audit log entr${
           clearedCount === 1 ? "y" : "ies"
         } from this session.`

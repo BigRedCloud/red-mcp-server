@@ -1,3 +1,5 @@
+import { InvitationRateError } from "./auth/entra_store.js";
+import { CONNECTION_WARNING } from "./auth/phishing_warning.js";
 import { z } from "zod";
 import { entraRequestOwner } from "./auth/entra_auth.js";
 import { ensureConnectionStoreInitialized, getConnectionStore } from "./auth/connection_store.js";
@@ -17,11 +19,23 @@ export async function getCompanyManagementLink() {
         return response({ status: "authentication_required", message: "Sign in with Microsoft to manage your RED companies." }, true);
     try {
         await ensureConnectionStoreInitialized();
-        const names = (await getConnectionStore().entra.listCompanies(owner)).map(company => company.companyName);
+        const store = getConnectionStore().entra;
+        const names = (await store.listCurrentAuthorizedCompanies(owner)).map(company => company.companyName);
+        let connectionUrl;
+        if (owner.clientId) {
+            try {
+                connectionUrl = `${ssoPublicBase()}/connect?request=${await store.createPendingRequest(owner)}`;
+            }
+            catch (error) {
+                if (!(error instanceof InvitationRateError))
+                    throw error;
+            }
+        }
         return response({
             status: "ok",
-            managementUrl: `${ssoPublicBase()}/manage-companies`,
-            message: "Open the RED company management page to connect, update, or disconnect your Big Red Cloud companies.",
+            managementUrl: `${ssoPublicBase()}/manage-companies?signin=microsoft`,
+            message: `To connect or add companies for Copilot, use the Copilot connection link. To disconnect companies, open the RED company management page and sign in with the same Microsoft account you use in Copilot. ${CONNECTION_WARNING}`,
+            ...(connectionUrl ? { connectionUrl } : {}),
             connectedCompanies: names,
         });
     }

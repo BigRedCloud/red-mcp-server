@@ -32,6 +32,7 @@ export type PendingActionRejectionReason =
   | "not_previewed";
 
 const AFFIRMATIVE_PATTERNS: RegExp[] = [
+  /^\s*(?:yes[,.]?\s+)?(?:please\s+)?get\s+rid\s+of\s+(?:it|them|that|this)\s*[.!?]?\s*$/i,
   /^\s*(?:yes|y|yeah|yep|ok|okay|sure|confirm|confirmed|proceed|go\s+ahead|do\s+it|please\s+do|please\s+proceed)\s*[.!?]?\s*$/i,
   /^\s*(?:yes|ok|okay|sure)[,.]?\s+(?:please\s+)?(?:do\s+it|proceed|confirm|go\s+ahead)\s*[.!?]?\s*$/i,
   /^\s*(?:delete|remove)\s+it\s*[.!?]?\s*$/i,
@@ -220,7 +221,7 @@ export async function markPendingActionPreviewed(args: {
     ...existing,
     status: "previewed",
     targetRecordKey: args.targetRecordKey ?? existing.targetRecordKey,
-    expiresAt: Math.max(existing.expiresAt, Date.now() + ROUTE_TOKEN_TTL_MS),
+    expiresAt: existing.expiresAt,
   });
 }
 

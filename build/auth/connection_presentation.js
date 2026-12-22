@@ -168,11 +168,15 @@ export function buildConnectionExpiryMetadata(options) {
     const durationText = formatCredentialTtlForUser(durationMinutes);
     const durationHours = connectionDurationHoursFromMinutes(durationMinutes);
     const nowMs = options.nowMs ?? Date.now();
+    const afterExpiry = options.oauth
+        ? " If company credentials expire, update them in Manage Companies, then reconnect RED in your AI platform and explicitly authorise the updated company list."
+        : " After that, ask Red for a fresh secure connection link — each link works only once and cannot be reused.";
     const base = {
         connectionDurationMinutes: durationMinutes,
         connectionDurationHours: durationHours,
         connectionDurationText: durationText,
-        expiryMessage: `Your connected companies stay connected for ${durationText} from confirmation, unless you start a new chat or reconnect. After that, ask Red for a fresh secure connection link — each link works only once and cannot be reused.`,
+        expiryMessage: (options.oauth ? `Linked company credentials have a configured lifetime of ${durationText}.`
+            : `Your connected companies stay connected for ${durationText} from confirmation.`) + afterExpiry,
     };
     if (!options.earliestExpiresAtMs || !Number.isFinite(options.earliestExpiresAtMs)) {
         return base;
@@ -184,12 +188,13 @@ export function buildConnectionExpiryMetadata(options) {
     const timeRemainingHours = Math.round((timeRemainingMinutes / 60) * 10) / 10;
     const timeRemainingText = formatTimeRemainingText(remainingMs);
     const expiresAtIso = new Date(expiresAtMs).toISOString();
-    let expiryMessage = `Your connected companies stay connected for ${durationText} from confirmation, until ${timezonePresentation.expiryTimeWithTimezoneText}, unless you start a new chat or reconnect.`;
+    let expiryMessage = options.oauth
+        ? `The earliest company credential expiry for this session is ${timezonePresentation.expiryTimeWithTimezoneText}.`
+        : `Your connected companies stay connected for ${durationText} from confirmation, until ${timezonePresentation.expiryTimeWithTimezoneText}.`;
     if (timeRemainingText !== "expired") {
         expiryMessage += ` There ${timeRemainingText.startsWith("about 1 minute") ? "is" : "are"} ${timeRemainingText}.`;
     }
-    expiryMessage +=
-        " After that, ask Red for a fresh secure connection link — each link works only once and cannot be reused.";
+    expiryMessage += afterExpiry;
     const metadata = {
         ...base,
         expiresAt: expiresAtIso,
@@ -264,7 +269,7 @@ export function buildConfirmConnectionCustomerMessage(args) {
         "You can now ask for connected companies or work with your company records.",
     ].join("\n");
 }
-export function buildListCompanyContextsExpiryFields(companies, nowMs) {
+export function buildListCompanyContextsExpiryFields(companies, nowMs, oauth = false) {
     const connected = companies.filter((company) => company.connected);
     if (connected.length === 0) {
         return undefined;
@@ -278,9 +283,16 @@ export function buildListCompanyContextsExpiryFields(companies, nowMs) {
         nowMs,
         multipleDifferentExpiries: selection.multipleDifferentExpiries,
         earliestCompanyName: selection.earliestCompanyName,
+        oauth,
     });
 }
-export function buildListCompanyContextsCustomerMessage(connectedNames) {
+export function buildListCompanyContextsCustomerMessage(connectedNames, oauthGuidance) {
+    if (oauthGuidance) {
+        const list = connectedNames.length
+            ? ["Companies connected and authorised for this AI session:", ...connectedNames.map(name => `- ${name}`)].join("\n")
+            : "No companies are currently authorised for access in this AI session.";
+        return `${list}\n\n${oauthGuidance}`;
+    }
     if (connectedNames.length === 0) {
         return "No companies are connected in this session yet. Start a fresh company connection to connect your companies, then tell me which company you would like to work with.";
     }

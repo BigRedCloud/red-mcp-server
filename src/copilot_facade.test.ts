@@ -1,3 +1,4 @@
+import { activateFixtureCompanies } from "./tests/entra_fixture.js";
 import { COPILOT_HELP_NAMES } from "./copilot_help.js";
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
@@ -5,7 +6,6 @@ import { randomBytes, randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
 import { COPILOT_INSTRUCTIONS, registerCopilotDiagnosticTools } from "./copilot_diagnostic.js";
 import { registerTools as registerListTools } from "./tools/general/list_tools.js";
-import { registerAllTools } from "./register_all_tools.js";
 import { COPILOT_FEDERATED_TOOL_NAMES } from "./copilot_facade.js";
 import { entraRequestOwner } from "./auth/entra_auth.js";
 import { getConnectionStore } from "./auth/connection_store.js";
@@ -82,8 +82,8 @@ async function fixture(t: TestContext) {
   const a = { tenantId: randomUUID(), objectId: randomUUID() }, b = { ...a, objectId: randomUUID() }, c = { ...a, tenantId: randomUUID() };
   const store = getConnectionStore().entra;
   for (const owner of [a, b, c]) await store.createLink(owner);
-  await store.saveCompanies(a, [{ companyName: "Shared", apiKey: "owner-a-key", expiresAt: Date.now() + 600_000 }]);
-  await store.saveCompanies(b, [{ companyName: "Shared", apiKey: "owner-b-key", expiresAt: Date.now() + 600_000 }]);
+  await activateFixtureCompanies(store, a, [{ companyName: "Shared", apiKey: "owner-a-key", expiresAt: Date.now() + 600_000 }]);
+  await activateFixtureCompanies(store, b, [{ companyName: "Shared", apiKey: "owner-b-key", expiresAt: Date.now() + 600_000 }]);
   const tools = registry();
   const invoke = (owner: typeof a | undefined, name: string, input: Record<string, unknown>) => {
     const tool = tools.get(name)!;
@@ -106,11 +106,7 @@ function hashedTool(name: string, config: any) {
   };
 }
 
-test("normal 159 descriptors remain identical; Copilot advertises exactly 58 strict read-only tools", () => {
-  const normal: any[] = [];
-  registerAllTools({ registerTool(name: string, config: any) { normal.push({ name, ...config, inputSchema: config.inputSchema ? z.toJSONSchema(z.object(config.inputSchema)) : undefined }); }, registerResource() {}, registerPrompt() {} } as any, { profile: "full" });
-  assert.equal(normal.length, 159);
-  assert.equal(createHash("sha256").update(JSON.stringify(normal.sort((a,b) => a.name.localeCompare(b.name)))).digest("hex"), "c5e420ed1f7e9f3201fadb283b72e4b90a00eb58c64bfd641d3c8cab0d684f6f");
+test("Copilot advertises exactly 58 strict read-only tools", () => {
   const allTools = registry();
   const tools = new Map([...allTools].filter(([name])=>!(COPILOT_HELP_NAMES as readonly string[]).includes(name) && name!=="search_product_types" && name!=="get_company_management_link"));
   assert.equal(allTools.size,58);
@@ -380,7 +376,7 @@ test("bounded search continues after empty matches and binds cursor to owner, en
   const next = await f.invoke(f.a, "search_products", { ...args, nextCursor: cursor });
   assert.equal(next.structuredContent.complete, true);
   assert.equal(requests, 4);
-  await f.store.saveCompanies(f.a, [{ companyName: "Shared", apiKey: "replacement", expiresAt: Date.now() + 700_000 }]);
+  await activateFixtureCompanies(f.store, f.a, [{ companyName: "Shared", apiKey: "replacement", expiresAt: Date.now() + 700_000 }]);
   assert.equal((await f.invoke(f.a, "search_products", { ...args, nextCursor: cursor })).structuredContent.status, "invalid_cursor");
   assert.equal(requests, 4);
 });

@@ -587,3 +587,19 @@ test("diagnostics contain no secrets", async () => {
   assert.equal(/Authorization/i.test(blob), false);
   assert.equal(/apiKey["']?\s*:/i.test(blob), false);
 });
+
+test("a thrown upstream timeout preserves credentials for the next read", async () => {
+  const { brcFetch, setApiKeyForCompany, listConnectedCompanyNames, runWithSessionKeyStore } = await loadModules();
+  const originalFetch = globalThis.fetch;
+  try {
+    await runWithSessionKeyStore(new Map(), async () => {
+      setApiKeyForCompany({ companyName: "Synthetic Timeout", apiKey: "synthetic-timeout-key", expiresAt: Date.now() + 60000 });
+      globalThis.fetch = async () => { throw new DOMException("Synthetic upstream timeout", "TimeoutError"); };
+      await assert.rejects(brcFetch("Synthetic Timeout", "/v1/customers"), /timeout/);
+      assert.equal(listConnectedCompanyNames().includes("Synthetic Timeout"), true);
+      globalThis.fetch = async () => new Response(JSON.stringify({ Items: [], Count: 0 }), { status: 200 });
+      await brcFetch("Synthetic Timeout", "/v1/customers");
+      assert.equal(listConnectedCompanyNames().includes("Synthetic Timeout"), true);
+    });
+  } finally { globalThis.fetch = originalFetch; }
+});

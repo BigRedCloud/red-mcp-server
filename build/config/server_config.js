@@ -38,7 +38,16 @@ function envTimezone(name, defaultValue) {
     }
     return defaultValue;
 }
+export function parseOriginalRequestAuthorizationMode(value) {
+    if (value === undefined)
+        return "compatible";
+    const mode = value.trim().toLowerCase();
+    if (mode !== "compatible" && mode !== "strict")
+        throw new Error("BRC_ORIGINAL_REQUEST_AUTH_MODE must be compatible or strict.");
+    return mode;
+}
 export const redServerConfig = {
+    originalRequestAuthorizationMode: parseOriginalRequestAuthorizationMode(process.env.BRC_ORIGINAL_REQUEST_AUTH_MODE),
     sessionTtlMinutes: envNumber("BRC_MCP_SESSION_TTL_MINUTES", 120),
     apiKeyTtlMinutes: envNumber("BRC_API_KEY_TTL_MINUTES", 120),
     /** IANA timezone for user-facing connection expiry wording (e.g. Europe/Dublin). */
@@ -166,6 +175,7 @@ export function getMaxAuditEntries() {
     return redServerConfig.maxAuditEntries;
 }
 const SESSION_TOOL_NAMES = new Set([
+    "brc_manage_company_connections",
     "brc_start_company_connection",
     "brc_confirm_company_connection",
     "brc_get_company_api_key_status",
@@ -243,6 +253,7 @@ export function getToolSkillGroup(toolName) {
 /** Customer-safe capability summary — no environment variable or config file names. */
 export function getCustomerDeploymentCapabilities() {
     return {
+        originalRequestAuthorization: getOriginalRequestAuthorizationDiagnostics(),
         canReadCompanyData: redServerConfig.allowReadSkills,
         canCreateOrUpdateRecords: redServerConfig.allowUpdateSkills,
         canDeleteRecords: redServerConfig.allowDeleteSkills,
@@ -251,6 +262,7 @@ export function getCustomerDeploymentCapabilities() {
         devModeActive: redServerConfig.allowDevMode,
         apiKeyTtlMinutes: redServerConfig.apiKeyTtlMinutes,
         maxBatchItems: redServerConfig.maxBatchItems,
+        salesEntryBatch: getSalesEntryBatchDiagnostics(),
     };
 }
 function sha256Hex(value) {
@@ -329,4 +341,43 @@ export function getDisabledSkillMessage(toolName) {
         ].join("\n");
     }
     return "This action is not available in the current Red deployment.";
+}
+/** Retain the established 100-item transport ceiling; HTTP JSON parser is 100 KiB. */
+export const SALES_ENTRY_BATCH_CEILING = 100;
+export function getSalesEntryBatchSize(requested) {
+    const value = requested ?? Number(process.env.BRC_SALES_ENTRY_BATCH_SIZE ?? process.env.BRC_MAX_BATCH_ITEMS ?? 20);
+    if (!Number.isSafeInteger(value) || value < 1 || value > SALES_ENTRY_BATCH_CEILING)
+        throw new Error("Sales entry batchSize must be an integer from 1 to 100. The HTTP transport has a 100 KiB request limit; 500-item requests are not enabled.");
+    return value;
+}
+export function splitSalesEntryBatches(items, requested) {
+    const size = getSalesEntryBatchSize(requested);
+    return Array.from({ length: Math.ceil(items.length / size) }, (_, index) => items.slice(index * size, (index + 1) * size));
+}
+/** Report the same request limit the sales-entry handler actually uses. */
+export function getSalesEntryBatchDiagnostics() {
+    return {
+        requestItemLimitWhenBatchSizeOmitted: getSalesEntryBatchSize(),
+        configurationSource: process.env.BRC_SALES_ENTRY_BATCH_SIZE !== undefined ? "BRC_SALES_ENTRY_BATCH_SIZE"
+            : process.env.BRC_MAX_BATCH_ITEMS !== undefined ? "BRC_MAX_BATCH_ITEMS" : "fallback",
+        fallbackWhenBothUnset: 20,
+        hardMaximumItemsPerRequest: SALES_ENTRY_BATCH_CEILING,
+        previewSchemaMaximumItems: SALES_ENTRY_BATCH_CEILING,
+        configuredLimitEnforcedAt: "handler before write submission",
+        automaticallySplitsRequests: false,
+    };
+}
+export function requiresTrustedOriginalRequest() {
+    return redServerConfig.originalRequestAuthorizationMode === "strict";
+}
+export function getOriginalRequestAuthorizationDiagnostics() {
+    const strict = requiresTrustedOriginalRequest();
+    return {
+        mode: redServerConfig.originalRequestAuthorizationMode,
+        hostSignedMetadataRequired: strict,
+        hostSigningKeyConfigured: (process.env.BRC_ORIGINAL_REQUEST_SIGNING_SECRET?.length ?? 0) >= 32,
+        limitation: strict
+            ? "Host-signed original-message context is required; missing or invalid provenance fails closed."
+            : "Compatible mode cannot cryptographically prove whether route text was user-authored; ordinary MCP provides no trusted user-event provenance.",
+    };
 }

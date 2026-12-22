@@ -6,7 +6,7 @@ export function createBrcMcpServer(instructions?: string): McpServer {
   return new McpServer(
     {
       name: "Red",
-      version: "1.8.0",
+      version: "2.0.0",
     },
     {
       instructions: instructions ?? getBrcMcpServerInstructions(

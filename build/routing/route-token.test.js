@@ -642,6 +642,28 @@ test("confirmed write consumes the routeToken (replay rejected)", async () => {
     const body = JSON.parse(replay.content[0].text);
     assert.equal(body.error, ROUTE_REQUIRED_ERROR);
 });
+test("cash receipt tokens survive preview and permit only one confirmed call, including batch", async () => {
+    for (const [workflow, toolName] of [
+        ["update_cash_receipt", "brc_update_cash_receipt"],
+        ["batch_cash_receipts", "brc_batch_cash_receipts"],
+    ]) {
+        setup();
+        const issued = issueActionRouteToken({ workflow, allowedTools: [toolName], message: "Cash receipt test" });
+        let writes = 0;
+        const wrapped = wrapRouteTokenHandler(toolName, async (args) => {
+            if (args.confirmWrite !== true)
+                return { confirmationRequired: true };
+            writes++;
+            return { success: true };
+        });
+        await wrapped({ routeToken: issued.routeToken });
+        assert.equal(validateRouteToken(issued.routeToken, { toolName }).ok, true);
+        await wrapped({ routeToken: issued.routeToken, confirmWrite: true });
+        const replay = await wrapped({ routeToken: issued.routeToken, confirmWrite: true });
+        assert.equal(JSON.parse(replay.content[0].text).error, ROUTE_REQUIRED_ERROR);
+        assert.equal(writes, 1);
+    }
+});
 test("cross-session tokens are rejected when sessions do not share a connection", () => {
     setup();
     const issued = issueActionRouteToken({
@@ -726,4 +748,50 @@ test("late-loaded signing secret does not flip away from a pinned ephemeral secr
     });
     assert.equal(validation.ok, true);
     resetRouteTokenStateForTests({ signingSecret: SECRET });
+});
+// Synthetic approvals: plan changes and concurrent submissions must never write twice.
+test("scoped preview binds company, exact values and item set", async () => {
+    for (const change of [{ companyName: "Other Synthetic" }, { payload: { code: "NEW", name: "Changed" } }]) {
+        setup();
+        const route = await routeRequest("create a customer");
+        let writes = 0;
+        const wrapped = wrapRouteTokenHandler("brc_create_customer", wrapWriteToolHandler("brc_create_customer", async () => { writes++; return { posted: true }; }));
+        const args = { routeToken: route.routeToken, companyName: "Synthetic", payload: { code: "SYN", name: "Synthetic" } };
+        await wrapped(args);
+        const result = await wrapped({ ...args, ...change, confirmWrite: true });
+        assert.equal(JSON.parse(result.content[0].text).error, "approved_plan_changed");
+        assert.equal(writes, 0);
+    }
+});
+test("concurrent confirmed submissions reserve route token before awaiting handler", async () => {
+    setup();
+    const route = await routeRequest("create a customer");
+    let writes = 0;
+    const wrapped = wrapRouteTokenHandler("brc_create_customer", async () => { writes++; await new Promise(resolve => setTimeout(resolve, 10)); return { posted: true }; });
+    const args = { routeToken: route.routeToken, companyName: "Synthetic", payload: { code: "SYN", name: "Synthetic" }, confirmWrite: true };
+    const results = await Promise.all([wrapped(args), wrapped(args)]);
+    assert.equal(writes, 1);
+    assert.equal(results.filter(r => r.posted).length, 1);
+});
+test("unknown write outcome burns scoped token rather than permitting a duplicate retry", async () => {
+    setup();
+    const route = await routeRequest("create a customer");
+    let writes = 0;
+    const wrapped = wrapRouteTokenHandler("brc_create_customer", async () => { writes++; throw new Error("Synthetic lost response"); });
+    const args = { routeToken: route.routeToken, companyName: "Synthetic", confirmWrite: true };
+    await assert.rejects(Promise.resolve(wrapped(args)), /lost response/);
+    const result = await wrapped(args);
+    assert.equal(JSON.parse(result.content[0].text).error, ROUTE_REQUIRED_ERROR);
+    assert.equal(writes, 1);
+});
+test("appending an item after batch preview invalidates approval", async () => {
+    setup();
+    const route = await routeRequest("create a batch of customers");
+    let writes = 0;
+    const wrapped = wrapRouteTokenHandler("brc_batch_customers", wrapWriteToolHandler("brc_batch_customers", async () => { writes++; return { posted: true }; }));
+    const args = { routeToken: route.routeToken, companyName: "Synthetic", items: [{ opCode: 1, item: { code: "SYN", name: "Synthetic" } }] };
+    await wrapped(args);
+    const result = await wrapped({ ...args, items: [...args.items, { opCode: 1, item: { code: "EXTRA", name: "Extra" } }], confirmWrite: true });
+    assert.equal(JSON.parse(result.content[0].text).error, "approved_plan_changed");
+    assert.equal(writes, 0);
 });

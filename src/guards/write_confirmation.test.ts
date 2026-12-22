@@ -75,37 +75,10 @@ test("2. analysed cash receipt with acEntries does not require confirmCounterpar
   assert.equal(handlerCalled, false);
 });
 
-test("undo/reversal language is not write confirmation in MCP instructions", () => {
+test("correction-specific guidance stays out of global MCP instructions", () => {
   const instructions = getBrcMcpServerInstructions(50, false);
-  assert.match(instructions, /first request is not write confirmation/i);
-  assert.match(
-    instructions,
-    /does not bypass confirmWrite, confirmDelete, counterparty confirmation, or email confirmation/i
-  );
-  assert.match(
-    instructions,
-    /Undo, reverse, put it back, change it back, restore, and cancel-what-you-just-did are not confirmation of a pending preview/i
-  );
-  assert.match(
-    instructions,
-    /Never propose a specific accounting transaction type as a reversal/i
-  );
-  assert.match(
-    instructions,
-    /Do not claim what the resulting customer or supplier outstanding balance/i
-  );
-  assert.match(
-    instructions,
-    /Never mention internal tool names in customer-facing correction or reversal explanations/i
-  );
-  assert.match(
-    instructions,
-    /Hiding internal tool names does not make it acceptable to describe an imagined reversal transaction/i
-  );
-  assert.match(
-    instructions,
-    /Do not say deletion or removal is the only supported correction/i
-  );
+  assert.match(instructions, /explicit confirmation after the preview/i);
+  assert.doesNotMatch(instructions, /undo|reverse|reversal|confirmDelete|counterparty confirmation|email confirmation/i);
 });
 
 test("3. analysed cash receipt still requires ordinary preview confirmWrite", async () => {
@@ -275,16 +248,34 @@ test("6b. purchase counterparty confirmation remains unchanged", async () => {
   assert.equal(handlerCalled, false);
 });
 
-test("mcp instructions: analysed cash receipts do not always require a customer", () => {
+test("cash receipt counterparty details stay out of global MCP instructions", () => {
   const instructions = getBrcMcpServerInstructions(50, false);
+  assert.doesNotMatch(instructions, /cash receipt|confirmCounterpartyExplicit|analysis allocation/i);
+});
 
-  assert.match(
-    instructions,
-    /only require explicit customer confirmation when the cash receipt actually uses a customer/i
-  );
-  assert.match(
-    instructions,
-    /Analysed cash receipts may instead use an explicitly supplied analysis allocation/i
-  );
-  assert.match(instructions, /do not invent a customer/i);
+test("cash receipt create/batch counterparty flags remain required at confirmation", async () => {
+  for (const toolName of ["brc_create_cash_receipt", "brc_batch_cash_receipts"]) {
+    let writes = 0;
+    const wrapped = wrapWriteToolHandler(toolName, async () => { writes++; return "posted"; });
+    const args = toolName.includes("batch")
+      ? { companyName: "Synthetic", items: [{ item: CUSTOMER_CASH_RECEIPT }] }
+      : CUSTOMER_CASH_RECEIPT;
+    for (const flag of [undefined, false]) {
+      const blocked = parseBody(await wrapped({ ...args, confirmWrite: true,
+        ...(flag === undefined ? {} : { confirmCounterpartyExplicit: flag }) }));
+      assert.equal(blocked.status, "counterparty_confirmation_required");
+      assert.equal(writes, 0);
+    }
+    const preview = parseBody(await wrapped({ ...args, confirmCounterpartyExplicit: true }));
+    assert.equal(preview.status, "confirmation_required");
+    assert.match(String(preview.message), /confirmCounterpartyExplicit: true must also be true/);
+    assert.equal(writes, 0);
+    assert.equal(await wrapped({ ...args, confirmCounterpartyExplicit: true, confirmWrite: true }), "posted");
+    assert.equal(writes, 1);
+  }
+});
+
+test("cash receipt update confirmation details stay out of global MCP instructions", () => {
+  const instructions = getBrcMcpServerInstructions(50, false);
+  assert.doesNotMatch(instructions, /cash receipt|confirmCounterpartyExplicit|updates\/payload/i);
 });

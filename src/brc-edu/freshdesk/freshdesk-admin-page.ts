@@ -1,5 +1,10 @@
 import type { BrcEduAdminPageAuth } from "../../edu/brc_edu_upload_page.js";
 import { BRC_EDU_ADMIN_UPLOAD_SECRET_QUERY } from "../../edu/brc_edu_upload_store.js";
+import {
+  NEUTRAL_BORDER,
+  NEUTRAL_SURFACE,
+  NEUTRAL_TEXT,
+} from "../../ui/page_colors.js";
 
 export const FRESHDESK_ARTICLES_API_PATH =
   "/internal/brc-edu/freshdesk/articles";
@@ -627,15 +632,15 @@ export function freshdeskAdminSectionCss(): string {
   return `
       tr.freshdesk-row-excluded {
         opacity: 0.55;
-        background: #f3f4f6;
+        background: ${NEUTRAL_SURFACE};
       }
 
       .freshdesk-excluded-label {
         display: inline-block;
         padding: 2px 8px;
         border-radius: 999px;
-        background: #e5e7eb;
-        color: #374151;
+        background: ${NEUTRAL_BORDER};
+        color: ${NEUTRAL_TEXT};
         font-size: 12px;
         font-weight: 700;
       }

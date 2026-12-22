@@ -327,7 +327,8 @@ test("support report does not invent a user request when routing text was not re
     companyName: "Company C",
     entries: listedTechnical("Company C"),
   });
-  assert.match(report.text, /not received by Red for this action/);
+  assert.match(report.text, /Write approval: confirmed tool call \(confirmWrite=true\)/);
+  assert.match(report.text, /Confirmation wording was not received by RED/);
   assert.match(report.text, /does not receive the full chat transcript/i);
   assert.match(report.text, /Update Quote 999999999/);
   assert.equal(report.text.includes("Change Quote id 999999999"), false);

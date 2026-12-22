@@ -1,5 +1,8 @@
 import { EntraConnectionStore, type SsoRecord } from "./entra_store.js";
 import { CosmosClient, type Container } from "@azure/cosmos";
+import { ManagedIdentityCredential } from "@azure/identity";
+import { randomUUID } from "node:crypto";
+import { StorageStartupError } from "./connection_storage_config.js";
 import { isPendingConnectionExpired } from "./connection_pending.js";
 import { redServerConfig } from "../config/server_config.js";
 import { encodeStoredApiKey } from "./credential_secret.js";
@@ -103,6 +106,7 @@ type PendingConnectionDocument = CosmosRecord & {
   expiresAt: number;
   used: boolean;
   confirmationCode?: string;
+  claimSessionId?: string;
   ttl: number;
 };
 
@@ -226,17 +230,17 @@ function buildConnectionTelemetryDocument(
 
 export class CosmosConnectionStore implements ConnectionStore {
   readonly entra = new EntraConnectionStore({
-    read: async (pk, id) => {
-      try { return (await this.getContainer().item(id, pk).read<SsoRecord>()).resource ?? null; }
+    read: async (pk, id, abortSignal) => {
+      try { return (await this.getContainer().item(id, pk).read<SsoRecord>({ abortSignal })).resource ?? null; }
       catch (error) { if (isCosmosNotFoundError(error)) return null; throw new Error("SSO storage unavailable."); }
     },
     create: async (record) => {
       try { await this.getContainer().items.create(record); return true; }
       catch (error) { if ((error as {code?: number}).code === 409) return false; throw new Error("SSO storage unavailable."); }
     },
-    replace: async (record, etag) => {
+    replace: async (record, etag, abortSignal) => {
       if (!etag) return false;
-      try { await this.getContainer().item(record.id, record.pk).replace(record, { accessCondition: { type: "IfMatch", condition: etag } }); return true; }
+      try { await this.getContainer().item(record.id, record.pk).replace(record, { abortSignal, accessCondition: { type: "IfMatch", condition: etag } }); return true; }
       catch (error) { if ([404,412].includes((error as {code: number}).code)) return false; throw new Error("SSO storage unavailable."); }
     },
     remove: async (pk, id, etag) => {
@@ -244,18 +248,23 @@ export class CosmosConnectionStore implements ConnectionStore {
       try { await this.getContainer().item(id, pk).delete({ accessCondition: { type: "IfMatch", condition: etag } }); return true; }
       catch (error) { if ([404,412].includes((error as {code: number}).code)) return false; throw new Error("SSO storage unavailable."); }
     },
-    list: async (pk) => {
-      try { return (await this.getContainer().items.query<SsoRecord>({ query: "SELECT * FROM c WHERE c.pk = @pk AND c.type = 'entraCompany'", parameters: [{name:"@pk",value:pk}] }, { partitionKey: pk }).fetchAll()).resources; }
+    list: async (pk, abortSignal) => {
+      try { return (await this.getContainer().items.query<SsoRecord>({ query: "SELECT * FROM c WHERE c.pk = @pk AND c.type = 'entraCompany'", parameters: [{name:"@pk",value:pk}] }, { partitionKey: pk, abortSignal }).fetchAll()).resources; }
       catch { throw new Error("SSO storage unavailable."); }
     },
   });
   private readonly client: CosmosClient;
   private readonly databaseId: string;
   private readonly containerId: string;
+  private readonly managedIdentity: boolean;
   private container: Container | null = null;
 
-  constructor(connectionString: string, databaseId: string, containerId: string) {
-    this.client = new CosmosClient(connectionString);
+  constructor(authentication: string | { endpoint: string }, databaseId: string, containerId: string) {
+    this.managedIdentity = typeof authentication !== "string";
+    this.client = typeof authentication === "string" ? new CosmosClient(authentication) : new CosmosClient({
+      endpoint: authentication.endpoint,
+      aadCredentials: new ManagedIdentityCredential(),
+    });
     this.databaseId = databaseId;
     this.containerId = containerId;
   }
@@ -269,6 +278,38 @@ export class CosmosConnectionStore implements ConnectionStore {
   }
 
   async initialize(): Promise<void> {
+    if (this.managedIdentity) {
+      try {
+        const container = this.client.database(this.databaseId).container(this.containerId);
+        const abortSignal = AbortSignal.timeout(10_000);
+        await this.checkManagedContainer(container, abortSignal);
+        // Check the actual data-plane permissions with a short-lived synthetic item
+        // in an isolated partition. Never read or modify an authentication record.
+        const pk = `redStorageProbe:${randomUUID()}`;
+        const probe = { pk, id: "readiness", type: "redStorageProbe", ttl: 60 };
+        await container.items.create(probe, { abortSignal });
+        const item = container.item(probe.id, pk);
+        try {
+          const response = await item.read({ abortSignal });
+          if (!response.resource) throw new Error("Readiness item unavailable.");
+          const checkedProbe = { ...probe, checked: true };
+          await item.replace(checkedProbe, { abortSignal });
+          await container.items.upsert(checkedProbe, { abortSignal });
+        } finally {
+          await item.delete({ abortSignal: AbortSignal.timeout(3_000) });
+        }
+        this.container = container;
+        return;
+      } catch (error) {
+        if (error instanceof StorageStartupError) throw error;
+        const failure = error as { code?: string | number; statusCode?: number } | null;
+        const status = Number(failure?.statusCode ?? failure?.code);
+        const reason = status === 401 || status === 403 ? "cosmos_access_denied"
+          : status === 404 ? "cosmos_target_not_found" : "cosmos_initialization_failed";
+        throw new StorageStartupError("cosmos_managed_identity", reason);
+      }
+    }
+
     const { database } = await this.client.databases.createIfNotExists({
       id: this.databaseId,
     });
@@ -282,6 +323,26 @@ export class CosmosConnectionStore implements ConnectionStore {
     this.container = container;
   }
 
+  private async checkManagedContainer(container: Container, abortSignal: AbortSignal): Promise<void> {
+    const { resource } = await container.read({ abortSignal });
+    const paths = resource?.partitionKey?.paths;
+    if (resource?.id !== this.containerId || paths?.length !== 1 || paths[0] !== "/pk" || resource.defaultTtl !== -1) {
+      throw new StorageStartupError("cosmos_managed_identity", "cosmos_container_schema_invalid");
+    }
+    await container.items.query(
+      { query: "SELECT VALUE c.id FROM c WHERE c.pk = @pk AND c.id = @id",
+        parameters: [{ name: "@pk", value: "redStorageProbe:health" }, { name: "@id", value: "readiness" }] },
+      { partitionKey: "redStorageProbe:health", abortSignal },
+    ).fetchAll();
+  }
+
+  async checkReadiness(): Promise<void> {
+    const container = this.getContainer();
+    const abortSignal = AbortSignal.timeout(5_000);
+    if (this.managedIdentity) await this.checkManagedContainer(container, abortSignal);
+    else if (!(await container.read({ abortSignal })).resource) throw new Error("Cosmos storage unavailable.");
+  }
+
   getStoreType(): string {
     return "cosmos";
   }
@@ -291,6 +352,7 @@ export class CosmosConnectionStore implements ConnectionStore {
     code?: string;
     connectionId: string;
     expiresAt: number;
+    claimSessionId?: string;
   }): Promise<void> {
     const connectToken = (args.connectToken ?? args.code ?? "").trim();
     if (!connectToken) {
@@ -305,6 +367,7 @@ export class CosmosConnectionStore implements ConnectionStore {
       connectToken,
       code: connectToken,
       connectionId: args.connectionId,
+      claimSessionId: args.claimSessionId,
       createdAt: now,
       expiresAt: args.expiresAt,
       used: false,
@@ -358,6 +421,7 @@ export class CosmosConnectionStore implements ConnectionStore {
       expiresAt: resource.expiresAt,
       used: Boolean(resource.used),
       confirmationCode: resource.confirmationCode?.trim() || undefined,
+      claimSessionId: resource.claimSessionId,
     };
   }
 
@@ -472,6 +536,8 @@ export class CosmosConnectionStore implements ConnectionStore {
       connectToken: token,
       code: token,
       confirmationCode: confirm,
+      expiresAt: Math.min(resource.expiresAt, Date.now() + 10 * 60_000),
+      ttl: 600,
       used: true,
     };
 
@@ -484,11 +550,11 @@ export class CosmosConnectionStore implements ConnectionStore {
       confirmationCode: confirm,
       connectToken: token,
       connectionId: resource.connectionId,
-      expiresAt: resource.expiresAt,
+      expiresAt: updated.expiresAt,
       ttl:
-        resource.expiresAt >= Number.MAX_SAFE_INTEGER / 2
+        updated.expiresAt >= Number.MAX_SAFE_INTEGER / 2
           ? PENDING_CONNECTION_NO_COSMOS_TTL
-          : Math.max(60, Math.ceil((resource.expiresAt - Date.now()) / 1000)),
+          : Math.max(60, Math.ceil((updated.expiresAt - Date.now()) / 1000)),
     };
 
     await this.getContainer().items.upsert(indexDoc);
@@ -501,11 +567,15 @@ export class CosmosConnectionStore implements ConnectionStore {
     const pending = await this.getConnectionByConfirmationCode(confirmationCode);
     if (!pending) return null;
 
-    if (pending.confirmationCode) {
-      await this.getContainer()
-        .item("confirm", confirmationPartitionKey(pending.confirmationCode))
-        .delete()
-        .catch(() => {});
+    if (!pending.used || !pending.confirmationCode) return null;
+    // A successful delete of the unique index item is the distributed claim.
+    // Only its winner may bind a session. A failed storage operation grants nothing.
+    try {
+      const result = await this.getContainer()
+        .item("confirm", confirmationPartitionKey(pending.confirmationCode)).delete();
+      if (result.statusCode !== 204) return null;
+    } catch {
+      return null;
     }
 
     await this.getContainer()

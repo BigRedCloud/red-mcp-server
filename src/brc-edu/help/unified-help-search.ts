@@ -1,3 +1,4 @@
+import { publicTextBlock } from "../../public_tool_content.js";
 import { createHash } from "node:crypto";
 
 import type { EnrichedEduResource } from "../../edu/brc_edu_enrichment.js";
@@ -825,7 +826,7 @@ export function unifiedFindHelpResourcesMcpContent(
     });
   }
 
-  return { content };
+  return { content: content.map((part, index) => index > 0 && part.type === "text" ? publicTextBlock(part.text) : part) };
 }
 
 export {

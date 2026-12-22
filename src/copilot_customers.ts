@@ -1,3 +1,5 @@
+import { InvitationRateError } from "./auth/entra_store.js";
+import { CONNECTION_WARNING } from "./auth/phishing_warning.js";
 import { advancePage, freshPaging, pagingArgs, pagingSchema, type Paging } from "./copilot_paging.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
@@ -41,11 +43,11 @@ export async function listCopilotCustomers(args: {cursor?:string;pageSize?:numbe
   try {
     await ensureConnectionStoreInitialized();
     const store = getConnectionStore().entra;
-    const linked = await store.listCompanies(owner);
+    const linked = await store.listCurrentAuthorizedCompanies(owner);
     if (!linked.length) {
       const base = ssoPublicBase();
       const request = await store.createPendingRequest(owner);
-      return response({status:"connection_required",message:"Connect your Big Red Cloud companies securely using your Microsoft sign-in. Enter credentials only on the connection page.",connectionUrl:`${base}/connect?request=${request}`});
+      return response({status:"connection_required",message:`Connect your Big Red Cloud companies using your Microsoft sign-in. ${CONNECTION_WARNING}`,connectionUrl:`${base}/connect?request=${request}`});
     }
     const requested = args.companyName?.trim() ?? "";
     const companyKey = requested ? normaliseCompanyName(requested) : "";
@@ -58,7 +60,7 @@ export async function listCopilotCustomers(args: {cursor?:string;pageSize?:numbe
         unavailableCompanies: companies.length ? companies.map(company => company.companyName) : [requested],
       }, true);
     }
-    const snapshot = createHash("sha256").update(JSON.stringify(companies.map(c=>[c.companyName,c.updatedAt]))).digest("hex");
+    const snapshot = createHash("sha256").update(JSON.stringify(companies.map(c=>[c.companyName,c.authorizationId,c.updatedAt]))).digest("hex");
     const query = (args.query ?? "").trim().toLowerCase();
     let cursor: Cursor = {version:2,paging:freshPaging(),incomplete:false,owner:ownerKey(owner),snapshot,index:0,page:1,pageSize:args.pageSize??20,exp:Date.now()+600_000,query,company:companyKey};
     if (args.cursor) {
@@ -97,7 +99,10 @@ export async function listCopilotCustomers(args: {cursor?:string;pageSize?:numbe
     }
     const nextCursor = cursor.index<companies.length ? encryptCredentialSecret(JSON.stringify(cursor)) : undefined;
     return response({status:cursor.incomplete||groups.some(g=>g.status!=="ok")?"partial_failure":"ok",companies:groups,unavailableCompanies:[],...(nextCursor?{nextCursor}:{}),complete:!nextCursor && !cursor.incomplete});
-  } catch { return response({status:"service_unavailable",message:"Customer listing is unavailable. Please try again."},true); }
+  } catch (error) {
+    if (error instanceof InvitationRateError) return response({ status: "rate_limited", message: error.message }, true);
+    return response({status:"service_unavailable",message:"Customer listing is unavailable. Please try again."},true);
+  }
 }
 export function registerCopilotCustomers(server: McpServer) {
   server.registerTool("search_customers", {
@@ -127,7 +132,7 @@ export async function fetchCopilotCustomer(args: {customerId:string;companyName:
   if (!args.customerId || args.customerId === "." || args.customerId === "..") return response({status:"invalid_request"},true);
   try {
     await ensureConnectionStoreInitialized();
-    const companies = await getConnectionStore().entra.listCompanies(owner);
+    const companies = await getConnectionStore().entra.listCurrentAuthorizedCompanies(owner);
     const company = companies.find(item=>item.companyName === args.companyName);
     if (!company) return response({status:"customer_unavailable",message:"Search your linked companies for this customer first."},true);
     const secrets = [owner.tenantId,owner.objectId,...companies.flatMap(item=>{

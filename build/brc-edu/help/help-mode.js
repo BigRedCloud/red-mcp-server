@@ -27,7 +27,8 @@ const HOW_TO_HELP_PATTERNS = [
     /\bhow\s+can\s+i\b/i,
     /\bhow\s+to\b/i,
     /\bshow\s+me\s+how\b/i,
-    /\btell\s+me\s+how\b/i,
+    /\btell\s+me\s+how\b(?!\s+many\b)/i,
+    /^\s*(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?explain\b/i,
     /\bwhere\s+do\s+i\b/i,
     /\bwhat\s+are\s+the\s+steps(?:\s+to)?\b/i,
     /\bmanual\s+steps\s+for\b/i,
@@ -131,4 +132,4 @@ export function resolveHelpModeToolPolicy(userMessage) {
         preferredHelpTools: detection.isHelpMode ? HELP_MODE_PREFERRED_TOOLS : [],
     };
 }
-export const HELP_MODE_INSTRUCTION_SUMMARY = "Manual help mode: when the user uses how-to wording (how do I, show me how, tell me how, where do I, what are the steps, manual steps for) or the reserved red-help command, provide customer-help resources and manual instructions instead of performing the accounting action. Prefer brc_route_request to classify, or call brc_red_help / brc_find_help_resources, then brc_get_help_resource_details for the best Freshdesk match. Do not ask for customer details first. Do not call create, update, delete, email, or batch tools unless the user later explicitly asks Red to perform the action. Put manual guidance and Sources before any optional Do this through Red offer. Explicit action wording such as add a customer or can you add a customer for me remains action mode. MCP clients remain responsible for selecting the initial tool — detectHelpMode alone cannot force tool selection.";
+export const HELP_MODE_INSTRUCTION_SUMMARY = "Manual help mode: when the user uses how-to wording (how do I, show me how, tell me how, where do I, what are the steps, manual steps for) or the reserved red-help command, provide customer-help resources and manual instructions instead of performing the accounting action. Use brc_red_help for product guidance or brc_find_help_resources to search documentation. Use brc_get_help_resource_details to open a relevant result. Do not ask for customer details first. Do not call create, update, delete, email, or batch tools unless the user later explicitly asks Red to perform the action. Put manual guidance and Sources before any optional Do this through Red offer. Explicit action wording such as add a customer or can you add a customer for me remains action mode. MCP clients remain responsible for selecting the initial tool — detectHelpMode alone cannot force tool selection.";

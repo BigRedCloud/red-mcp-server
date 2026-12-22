@@ -8,6 +8,7 @@ import {
   type RedAuditEntry,
 } from "../shared.js";
 import { wrapWriteToolHandler } from "./write_confirmation.js";
+import { runWithInitiatingRequest } from "../audit/initiating_request.js";
 
 function parseBody(result: unknown): Record<string, unknown> {
   const text = (result as { content: Array<{ text: string }> }).content[0]!.text;
@@ -164,6 +165,19 @@ test("successful confirmed write is audited once", async () => {
   assert.equal(entries.length, 1);
   assert.equal(entries[0]!.outcome, "success");
   assert.equal(entries[0]!.operation, "update");
+});
+
+test("confirmation without routed wording records the tool approval, never invents user text", async () => {
+  __resetRedAuditLogForTests();
+  const wrapped = wrapWriteToolHandler("brc_update_quote", async () => {
+    recordRedAuditEntry({ companyName: "Company C", method: "PUT", path: "/v1/quotes/42" });
+  });
+  await runWithInitiatingRequest("Preview only; do not update yet", () =>
+    wrapped({ companyName: "Company C", id: 42, confirmWrite: true }));
+  const entry = listedEntries()[0]!;
+  assert.match(entry.initiatingRequest!, /^Write approval: confirmed tool call \(confirmWrite=true\)/);
+  assert.match(entry.initiatingRequest!, /Confirmation wording was not received by RED/);
+  assert.match(entry.initiatingRequest!, /Originating intent \(not write authorization\): Preview only; do not update yet/);
 });
 
 test("confirmed delete audits current-record lookup failure", async () => {

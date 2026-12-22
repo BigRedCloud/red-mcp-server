@@ -1,3 +1,5 @@
+import { purchaseCreateVatType } from "../../guards/purchase_vat.js";
+import { salesEntryInputSchema } from "./sales_entry_schema.js";
 
 
 import { z } from "zod";
@@ -20,20 +22,7 @@ const productId = positiveId("BRC product id; placeholder ids 0 and 1 are prohib
 const opCodeOne = z.literal(1).describe("BRC batch create operation code. Must be 1.");
 const quoteReference = z.string().max(6).optional().describe("Optional manual quote reference, maximum six characters.");
 
-export const salesEntryBatchPayloadSchema = z.strictObject({
-  customerId: positiveId("BRC customer id."),
-  acCode: requiredText("Customer account code."),
-  note: requiredText("Sales Entry note."),
-  entryDate: requiredText("Entry date in ISO format."),
-  procDate: requiredText("Processing date in ISO format."),
-  bookTranTypeId: positiveId("Sales Entry book transaction type id; use 5."),
-  analysisCategoryId: positiveId("Sales analysis category id."),
-  accountCode: requiredText("Sales analysis account code."),
-  description: requiredText("Analysis-line description."),
-  netAmount: z.number().positive().describe("Positive net amount before VAT."),
-  vatRateId: positiveId("BRC VAT rate id."),
-  vatPercentage: z.number().describe("VAT percentage."),
-});
+export const salesEntryBatchPayloadSchema = salesEntryInputSchema;
 
 export const salesEntryBatchItemSchema = z.strictObject({
   opCode: opCodeOne,
@@ -117,7 +106,6 @@ export const nestedQuoteBatchPayloadSchema = z
     note: z.string(),
     acCode: requiredText("Customer account code."),
     productTrans: z.array(quoteProductLineSchema).min(1),
-    customFields: z.array(z.unknown()),
   })
   .superRefine((payload, ctx) => {
     const totalNet = roundQuoteMoney2(payload.productTrans.reduce(
@@ -171,7 +159,7 @@ const creditNoteAnalysisEntrySchema = z.strictObject({
   value: z.number().negative(),
 });
 
-const creditNoteProductLineSchema = z.strictObject({
+export const creditNoteProductLineSchema = z.strictObject({
   id: z.number().int().nonnegative().optional(),
   amount: z.number().negative(),
   amountNet: z.number().negative(),
@@ -197,7 +185,7 @@ export const nestedSalesCreditNoteBatchPayloadSchema = z
     saleRepCode: requiredText("BRC sales representative code."),
     useTaxInclusiveUnitPrice: z.boolean().optional(),
     customerId: positiveId("BRC customer id."),
-    details: z.unknown().nullable().optional(),
+    details: z.string().nullable().optional(),
     unpaid: z.number().negative(),
     netGoods: z.number().optional(),
     netServices: z.number().optional(),
@@ -210,7 +198,6 @@ export const nestedSalesCreditNoteBatchPayloadSchema = z
     entryDate: requiredText("Entry date in ISO format."),
     procDate: requiredText("Processing date in ISO format."),
     total: z.number().negative(),
-    customFields: z.array(z.unknown()),
     note: z.string().optional(),
     deliveryTo: z.union([z.string(), z.array(z.string())]).optional(),
     reference: z.string().optional(),
@@ -241,22 +228,22 @@ export const salesCreditNoteBatchItemSchema = z.strictObject({
   ]),
 });
 
-export const salesInvoiceBatchItemSchema = z
-  .object({
-    opCode: z
-      .number()
-      .int()
-      .default(1)
-      .describe("BRC batch operation code. Use 1 to create a sales invoice."),
-    item: generatedReferenceSalesInvoicePayloadObjectSchema.describe(
-      "Complete BRC sales-invoice payload. Use nested productTrans lines with nested acEntries, matching brc_create_sales_invoice_gen_ref.",
-    ),
-  })
-  .passthrough();
+export const salesInvoiceBatchItemSchema = z.strictObject({
+  opCode: opCodeOne
+    .default(1)
+    .describe("BRC batch operation code. Use 1 to create a sales invoice."),
+  confirmCrAnalysisCategory: z
+    .boolean()
+    .optional()
+    .describe("Set true only after the user confirms a CR sales analysis account code is intentional for this invoice."),
+  item: generatedReferenceSalesInvoicePayloadObjectSchema.describe(
+    "Complete BRC sales-invoice payload. Use nested productTrans lines with nested acEntries, matching brc_create_sales_invoice_gen_ref.",
+  ),
+});
 
 const describedString = (description: string) => z.string().describe(description);
 
-export const purchaseBatchPayloadSchema = z.object({
+export const purchaseBatchPayloadSchema = z.strictObject({
   supplierId: z.number().int().positive().describe("BRC supplier id."),
   acCode: describedString("Supplier account code."),
   bookTranTypeId: z.number().int().positive().describe("Purchase book transaction type id; use 4."),
@@ -273,10 +260,10 @@ export const purchaseBatchPayloadSchema = z.object({
   totalVAT: z.number().optional().describe("Optional caller-calculated VAT total; RED recalculates it from netAmount and vatPercentage."),
   total: z.number().optional().describe("Optional caller-calculated gross total; RED recalculates it."),
   unpaid: z.number().optional().describe("Optional caller-calculated unpaid amount; RED recalculates it."),
-  vatTypeId: z.number().int().positive().optional().describe("Optional purchase VAT type; the current builder emits Domestic VAT type 1."),
+  vatTypeId: purchaseCreateVatType,
 });
 
-export const purchaseBatchItemSchema = z.object({
+export const purchaseBatchItemSchema = z.strictObject({
   opCode: z.literal(1).default(1).describe("BRC batch operation code. Use 1 to create a purchase."),
   item: purchaseBatchPayloadSchema.describe(
     "Structured purchase input matching brc_create_purchase_gen_ref and the batch purchase builder.",
@@ -368,9 +355,9 @@ export function registerBatchTools(server: ServerType) {
     "/v1/purchases",
     purchaseBatchItemSchema,
   );
-  registerRawBatchTool(server, "brc_batch_quotes", "Processes a batch of quotes using either verified flat creator fields or a complete nested BRC Quote payload.", "/v1/quotes", quoteBatchItemSchema, { exposePriceBasis: false });
+  registerRawBatchTool(server, "brc_batch_quotes", "Creates quotes in a batch and accepts flat fields for a single product line or nested Quote fields for product and analysis lines.", "/v1/quotes", quoteBatchItemSchema, { exposePriceBasis: false });
   registerRawBatchTool(server, "brc_batch_sales_credit_notes", `Processes a batch of sales credit notes using either positive flat creator fields or complete negative nested BRC credit-note payloads. ${SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION}`, "/v1/salesCreditNotes", salesCreditNoteBatchItemSchema);
-  registerRawBatchTool(server, "brc_batch_sales_entries", "Processes a batch of sales entries using verified structured creator fields.", "/v1/salesEntries", salesEntryBatchItemSchema, { exposePriceBasis: false });
+  registerRawBatchTool(server, "brc_batch_sales_entries", "Processes sales entries with positive, zero or negative amounts and multiple VAT lines. The optional batchSize is a per-request limit. An omitted value uses the sales-entry configuration, then the general batch configuration, then fallback 20. The hard ceiling is 100, with no automatic splitting.", "/v1/salesEntries", salesEntryBatchItemSchema, { exposePriceBasis: false });
   registerRawBatchTool(
     server,
     "brc_batch_sales_invoices",

@@ -1,3 +1,4 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 /**
  * Company processing settings MCP tools.
  *
@@ -12,7 +13,7 @@
  * should only appear when dev/operator mode is enabled.
  */
 import { z } from "zod";
-import { companyNameSchema, jsonResponse, textResponse } from "../../shared.js";
+import { companyNameSchema, jsonResponse } from "../../shared.js";
 import { formatCompanyProcessingSettings, getCompanyProcessingSettings, getTransactionSafetyWarnings, } from "../../guards/company_processing_settings.js";
 import { formatCompanyReferenceSettings, getCompanyReferenceSettings, } from "../../guards/company_reference_settings.js";
 import { diagnoseCompanyProcessingSettings } from "../../dev_company_processing_settings_diagnostic.js";
@@ -23,44 +24,14 @@ export function registerCompanyProcessingSettingsTools(server) {
         "and transaction creation behaviour.",
         "Use this before VAT-sensitive write workflows where possible.",
         "These settings are read-only in Red; changes must be made in Big Red Cloud.",
-    ].join(" "), {
-        companyName: companyNameSchema,
-        includeRaw: z
-            .boolean()
-            .default(false)
-            .describe("If true, includes the raw BRC settings record for operator review. Customer-facing responses should normally leave this false."),
-    }, async ({ companyName, includeRaw }) => {
-        const settings = await getCompanyProcessingSettings(companyName);
-        return includeRaw
-            ? jsonResponse({
-                message: "Company processing settings read from BRC.",
-                companyName,
-                settings,
-            })
-            : textResponse(formatCompanyProcessingSettings(settings));
-    });
+    ].join(" "), { companyName: companyNameSchema }, async ({ companyName }) => publicTextResponse(formatCompanyProcessingSettings(await getCompanyProcessingSettings(companyName))));
     server.tool("brc_get_company_reference_settings", [
         "Reads BRC reference auto-generation settings for sales, purchases, quotes,",
         "debtors journal, and creditors journal.",
         "Use this before preparing or creating quotes, invoices, purchases, or other reference-sensitive records.",
         "If Quotes is Unknown, do not assume auto-generate; ask for a quote reference or user confirmation first.",
         "These settings are read-only in Red; changes must be made in Big Red Cloud.",
-    ].join(" "), {
-        companyName: companyNameSchema,
-        includeRaw: z
-            .boolean()
-            .default(false)
-            .describe("If true, includes the raw BRC company setup record for operator review. Customer-facing responses should normally leave this false."),
-    }, async ({ companyName, includeRaw }) => {
-        const settings = await getCompanyReferenceSettings(companyName);
-        return includeRaw
-            ? jsonResponse({
-                message: "Company reference settings read from BRC.",
-                companyName,
-                settings,
-            })
-            : textResponse(formatCompanyReferenceSettings(settings));
-    });
+    ].join(" "), { companyName: companyNameSchema }, async ({ companyName }) => publicTextResponse(formatCompanyReferenceSettings(await getCompanyReferenceSettings(companyName))));
     server.tool("brc_check_transaction_settings", [
         "Checks BRC company processing settings before a VAT-sensitive or",
         "payment-terms-sensitive transaction workflow.",

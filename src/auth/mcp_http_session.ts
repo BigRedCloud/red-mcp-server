@@ -292,6 +292,7 @@ export function logConnectionClaimLookup(args: {
 }
 
 export type McpToolRequestExtra = {
+  _meta?: Record<string, unknown>;
   sessionId?: string;
   requestInfo?: {
     headers?: Record<string, string | string[] | undefined>;

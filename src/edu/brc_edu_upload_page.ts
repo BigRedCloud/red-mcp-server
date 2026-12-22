@@ -14,8 +14,19 @@ import {
   freshdeskSyncApiUrl,
 } from "../brc-edu/freshdesk/freshdesk-admin-page.js";
 import { CONTENT_OVERVIEW_API_PATH } from "../brc-edu/content/content-overview-service.js";
-
-const BRC_RED = "#b5121b";
+import {
+  BRC_RED,
+  BRC_RED_DARK,
+  BRC_RED_LIGHT,
+  NEUTRAL_BORDER,
+  NEUTRAL_INK,
+  NEUTRAL_MUTED,
+  NEUTRAL_SURFACE,
+  NEUTRAL_TEXT,
+  NEUTRAL_WHITE,
+  STATUS_SUCCESS,
+  STATUS_WARNING,
+} from "../ui/page_colors.js";
 
 export const BRC_EDU_ADMIN_PATH = "/internal/brc-edu/admin";
 /** @deprecated Legacy path — redirects to BRC_EDU_ADMIN_PATH. */
@@ -388,15 +399,15 @@ function pageShell(title: string, content: string, extraHead = ""): string {
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
         font-size: 16px;
         line-height: 1.6;
-        color: #1f2937;
+        color: ${NEUTRAL_INK};
         background:
           radial-gradient(circle at top left, rgba(181, 18, 27, 0.08), transparent 40%),
-          linear-gradient(180deg, #f8fafc 0%, #eef2f7 100%);
+          linear-gradient(180deg, ${NEUTRAL_SURFACE} 0%, ${NEUTRAL_WHITE} 100%);
       }
 
       .brand-bar {
-        background: linear-gradient(135deg, ${BRC_RED} 0%, #8f0e16 100%);
-        color: #fff;
+        background: linear-gradient(135deg, ${BRC_RED} 0%, ${BRC_RED_DARK} 100%);
+        color: ${NEUTRAL_WHITE};
         padding: 20px 0;
       }
 
@@ -413,7 +424,7 @@ function pageShell(title: string, content: string, extraHead = ""): string {
 
       .brand-logo {
         border-radius: 12px;
-        background: #fff;
+        background: ${NEUTRAL_WHITE};
         padding: 6px;
       }
 
@@ -445,9 +456,9 @@ function pageShell(title: string, content: string, extraHead = ""): string {
         align-items: center;
         padding: 8px 14px;
         border-radius: 999px;
-        border: 1px solid #d1d5db;
-        background: #fff;
-        color: #111827;
+        border: 1px solid ${NEUTRAL_BORDER};
+        background: ${NEUTRAL_WHITE};
+        color: ${NEUTRAL_INK};
         text-decoration: none;
         font-weight: 600;
         font-size: 14px;
@@ -462,12 +473,12 @@ function pageShell(title: string, content: string, extraHead = ""): string {
       .admin-nav-link[aria-current="page"] {
         background: ${BRC_RED};
         border-color: ${BRC_RED};
-        color: #fff;
+        color: ${NEUTRAL_WHITE};
       }
 
       .card {
-        background: #fff;
-        border: 1px solid #e5e7eb;
+        background: ${NEUTRAL_WHITE};
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 16px;
         padding: 20px;
         margin-bottom: 20px;
@@ -476,7 +487,7 @@ function pageShell(title: string, content: string, extraHead = ""): string {
 
       h2 { margin: 0 0 12px; font-size: 20px; }
 
-      .lead { margin: 0 0 16px; color: #4b5563; }
+      .lead { margin: 0 0 16px; color: ${NEUTRAL_TEXT}; }
 
       .meta-bar {
         display: flex;
@@ -486,7 +497,7 @@ function pageShell(title: string, content: string, extraHead = ""): string {
         font-size: 14px;
       }
 
-      .hint { color: #6b7280; font-size: 13px; margin: 0 0 12px; }
+      .hint { color: ${NEUTRAL_MUTED}; font-size: 13px; margin: 0 0 12px; }
 
       .toolbar {
         display: flex;
@@ -498,9 +509,9 @@ function pageShell(title: string, content: string, extraHead = ""): string {
 
       .btn {
         appearance: none;
-        border: 1px solid #d1d5db;
-        background: #fff;
-        color: #111827;
+        border: 1px solid ${NEUTRAL_BORDER};
+        background: ${NEUTRAL_WHITE};
+        color: ${NEUTRAL_INK};
         border-radius: 10px;
         padding: 8px 14px;
         font: inherit;
@@ -508,10 +519,10 @@ function pageShell(title: string, content: string, extraHead = ""): string {
         cursor: pointer;
       }
 
-      .btn:hover { border-color: #9ca3af; }
+      .btn:hover { border-color: ${NEUTRAL_MUTED}; }
       .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-      .btn-primary { background: ${BRC_RED}; border-color: ${BRC_RED}; color: #fff; }
-      .btn-danger { background: #fff; border-color: #fca5a5; color: #b91c1c; }
+      .btn-primary { background: ${BRC_RED}; border-color: ${BRC_RED}; color: ${NEUTRAL_WHITE}; }
+      .btn-danger { background: ${NEUTRAL_WHITE}; border-color: ${BRC_RED}; color: ${BRC_RED}; }
 
       .notice {
         border-radius: 10px;
@@ -520,9 +531,9 @@ function pageShell(title: string, content: string, extraHead = ""): string {
         font-size: 14px;
       }
 
-      .notice.success { background: #ecfdf5; color: #065f46; }
-      .notice.error { background: #fef2f2; color: #991b1b; }
-      .notice.warning { background: #fffbeb; color: #92400e; }
+      .notice.success { background: ${NEUTRAL_SURFACE}; color: ${STATUS_SUCCESS}; }
+      .notice.error { background: ${BRC_RED_LIGHT}; color: ${BRC_RED}; }
+      .notice.warning { background: ${NEUTRAL_SURFACE}; color: ${STATUS_WARNING}; }
 
       .table-wrap { overflow-x: auto; }
 
@@ -534,13 +545,13 @@ function pageShell(title: string, content: string, extraHead = ""): string {
 
       th, td {
         padding: 10px 8px;
-        border-bottom: 1px solid #e5e7eb;
+        border-bottom: 1px solid ${NEUTRAL_BORDER};
         vertical-align: top;
         text-align: left;
       }
 
       th {
-        background: #f9fafb;
+        background: ${NEUTRAL_SURFACE};
         font-size: 13px;
         text-transform: uppercase;
         letter-spacing: 0.03em;
@@ -554,11 +565,11 @@ function pageShell(title: string, content: string, extraHead = ""): string {
       .instructions li { margin-bottom: 6px; }
 
       .overview-topic {
-        border: 1px solid #e5e7eb;
+        border: 1px solid ${NEUTRAL_BORDER};
         border-radius: 12px;
         padding: 8px 12px;
         margin-bottom: 10px;
-        background: #fafafa;
+        background: ${NEUTRAL_SURFACE};
       }
 
       .overview-topic summary {
@@ -574,7 +585,7 @@ function pageShell(title: string, content: string, extraHead = ""): string {
 
       .overview-topic-title {
         font-weight: 700;
-        color: #111827;
+        color: ${NEUTRAL_INK};
       }
 
       .overview-item-list {

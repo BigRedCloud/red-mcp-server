@@ -37,6 +37,7 @@ function clonePending(pending) {
         expiresAt: pending.expiresAt,
         used: pending.used,
         confirmationCode: pending.confirmationCode,
+        claimSessionId: pending.claimSessionId,
     };
 }
 function companyMapForConnection(connectionId) {
@@ -79,6 +80,7 @@ export class MemoryConnectionStore {
             connectToken,
             code: connectToken,
             connectionId: args.connectionId,
+            claimSessionId: args.claimSessionId,
             createdAt: Date.now(),
             expiresAt: args.expiresAt,
             used: false,
@@ -167,12 +169,16 @@ export class MemoryConnectionStore {
             confirmationCodeIndex.delete(pending.confirmationCode);
         }
         pending.confirmationCode = confirm;
+        pending.expiresAt = Math.min(pending.expiresAt, Date.now() + 10 * 60_000);
         confirmationCodeIndex.set(confirm, token);
         return clonePending(pending);
     }
     async consumeConfirmationCode(confirmationCode) {
-        const pending = await this.getConnectionByConfirmationCode(confirmationCode);
-        if (!pending)
+        cleanupExpiredPendingConnections();
+        const code = confirmationCode.trim();
+        const connectToken = confirmationCodeIndex.get(code);
+        const pending = connectToken ? pendingConnections.get(connectToken) : undefined;
+        if (!pending || pending.confirmationCode !== code || !pending.used)
             return null;
         confirmationCodeIndex.delete(pending.confirmationCode);
         pendingConnections.delete(pending.connectToken);

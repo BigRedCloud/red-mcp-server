@@ -276,15 +276,14 @@ test("brc_delete_quote describes preview details and inconclusive post-delete lo
   assert.match(description, /not necessarily unique/i);
 });
 
-test("quote list and get wording does not treat field differences as failures", () => {
+test("quote list and get wording describes their distinct accounting projections", () => {
   const list = getTool("brc_list_quotes");
   const get = getTool("brc_get_quote");
+  assert.match(list.description, /lists BRC quote summaries with record IDs and references/i);
+  assert.match(list.description, /references can be shared by multiple quotes/i);
+  assert.match(get.description, /gets the accounting details and lines for one BRC quote by record ID/i);
   for (const tool of [list, get]) {
-    assert.match(tool.description, /representation differences/i);
-    assert.equal(
-      /list and get return the same fields/i.test(tool.description),
-      false
-    );
+    assert.doesNotMatch(tool.description, /list and get return the same fields|\b(?:failures?|failed|errors?)\b/i);
   }
 });
 

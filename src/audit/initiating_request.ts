@@ -12,13 +12,14 @@ export const MAX_INITIATING_REQUEST_LENGTH = 400;
 
 type InitiatingRequestState = {
   requestSummary: string;
+  confirmationSummary?: string;
 };
 
 const initiatingRequestAls = new AsyncLocalStorage<InitiatingRequestState>();
 
 const routeRequestByJti = new Map<
   string,
-  { requestSummary: string; exp: number }
+  { requestSummary: string; confirmationSummary?: string; exp: number }
 >();
 
 export function sanitizeInitiatingRequest(raw: unknown): string | undefined {
@@ -85,16 +86,39 @@ export function getActiveInitiatingRequest(): string | undefined {
   return initiatingRequestAls.getStore()?.requestSummary;
 }
 
+export function rememberConfirmationForRoute(jti: string, message: string): void {
+  pruneExpiredRouteRequests();
+  const record = routeRequestByJti.get(jti);
+  if (record) record.confirmationSummary = sanitizeInitiatingRequest(message);
+}
+
+export function getConfirmationForRoute(jti: string): string | undefined {
+  pruneExpiredRouteRequests();
+  return routeRequestByJti.get(jti)?.confirmationSummary;
+}
+
+export function describeConfirmedWriteRequest(args: Record<string, unknown>): string {
+  const field = ["confirmWrite", "confirmDelete", "confirmCreate", "confirmSend", "confirmProcess", "confirmClear"]
+    .find((key) => args[key] === true);
+  const state = initiatingRequestAls.getStore();
+  return [
+    `Write approval: confirmed tool call (${field ?? "confirmation"}=true).`,
+    state?.confirmationSummary ? `Confirmation received by RED: ${state.confirmationSummary}` : "Confirmation wording was not received by RED.",
+    state?.requestSummary ? `Originating intent (not write authorization): ${state.requestSummary}` : "",
+  ].filter(Boolean).join(" ");
+}
+
 export async function runWithInitiatingRequest<T>(
   requestSummary: string | undefined,
-  operation: () => Promise<T> | T
+  operation: () => Promise<T> | T,
+  confirmationSummary?: string
 ): Promise<T> {
   const sanitized = sanitizeInitiatingRequest(requestSummary);
   if (!sanitized) {
     return await operation();
   }
 
-  return initiatingRequestAls.run({ requestSummary: sanitized }, async () =>
+  return initiatingRequestAls.run({ requestSummary: sanitized, confirmationSummary: sanitizeInitiatingRequest(confirmationSummary) }, async () =>
     operation()
   );
 }

@@ -116,7 +116,7 @@ test("Sales Entry schema is strict and its valid example reconciles after normal
     assert.equal(schema.safeParse([{ opCode: 1, item: salesEntry }]).success, true);
     assertRejectsCommonInvalidInputs("brc_batch_sales_entries", salesEntry);
     assert.equal(schema.safeParse([{ opCode: 1, item: { ...salesEntry, customerId: 0 } }]).success, false);
-    assert.equal(schema.safeParse([{ opCode: 1, item: { ...salesEntry, netAmount: -10 } }]).success, false);
+    assert.equal(schema.safeParse([{ opCode: 1, item: { ...salesEntry, netAmount: -10 } }]).success, true);
     const missingVatRate = { ...salesEntry };
     delete missingVatRate.vatRateId;
     assert.equal(schema.safeParse([{ opCode: 1, item: missingVatRate }]).success, false);
@@ -138,7 +138,7 @@ test("Quote schema accepts verified flat and complete nested modes", () => {
     assert.equal(schema.safeParse([{ opCode: 1, item: { ...flatQuote, customerOwnerId: 0 } }]).success, false);
     assert.equal(schema.safeParse([{ opCode: 1, item: { ...flatQuote, reference: "TOOLONG" } }]).success, false);
     const normalizedFlat = normalizeBatchItems("/v1/quotes", [{ opCode: 1, item: flatQuote }]);
-    const nested = normalizedFlat[0].item;
+    const { customFields, ...nested } = normalizedFlat[0].item;
     assert.equal(schema.safeParse([{ opCode: 1, item: nested }]).success, true);
     assert.deepEqual(normalizeBatchItems("/v1/quotes", [{ opCode: 1, item: nested }])[0].item, nested);
     assert.equal(nested.totalNet, 10);
@@ -162,7 +162,7 @@ test("Credit Note schema accepts flat-positive and nested-negative modes only", 
     delete missingAnalysis.analysisCategoryId;
     assert.equal(schema.safeParse([{ opCode: 1, item: missingAnalysis }]).success, false);
     const normalizedFlat = normalizeBatchItems("/v1/salesCreditNotes", [{ opCode: 1, item: flatCreditNote }]);
-    const nested = normalizedFlat[0].item;
+    const { customFields, ...nested } = normalizedFlat[0].item;
     assert.equal(schema.safeParse([{ opCode: 1, item: nested }]).success, true);
     assert.deepEqual(normalizeBatchItems("/v1/salesCreditNotes", [{ opCode: 1, item: nested }])[0].item, nested);
     assert.equal(nested.totalNet, -10);

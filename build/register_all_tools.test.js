@@ -7,7 +7,7 @@ import { CONNECTION_REF_SCHEMA_EXEMPT_TOOLS, createFilteredServer, registerAllTo
 import { getToolMetadata, TOOL_ANNOTATIONS, TOOL_TITLES, } from "./tool_annotations.js";
 import { createBrcMcpServer } from "./server.js";
 import { TOOL_DESCRIPTION_POLICY_PATTERNS } from "./tool_description_policy.js";
-function captureRegisteredTools() {
+function captureRegisteredTools(hosted = false) {
     const tools = new Map();
     const recorder = {
         registerTool(name, config) {
@@ -16,7 +16,7 @@ function captureRegisteredTools() {
             tools.set(name, {
                 title: config.title ?? "",
                 description: config.description ?? "",
-                schema: config.inputSchema ?? null,
+                schema: config.inputSchema?.shape ?? config.inputSchema ?? null,
                 annotations: config.annotations,
             });
         },
@@ -25,10 +25,20 @@ function captureRegisteredTools() {
         prompt() { },
         registerPrompt() { },
     };
-    registerAllTools(recorder);
+    registerAllTools(recorder, { profile: "full", hosted });
     return tools;
 }
 const registeredTools = captureRegisteredTools();
+const hostedTools = captureRegisteredTools(true);
+test("cash receipt update exposes only normal write confirmation; create/batch expose counterparty confirmation", () => {
+    const update = registeredTools.get("brc_update_cash_receipt");
+    assert.ok(update.schema?.confirmWrite);
+    assert.equal(update.schema?.confirmCounterpartyExplicit, undefined);
+    assert.doesNotMatch(update.description, /Requires confirmCounterpartyExplicit/);
+    for (const name of ["brc_create_cash_receipt", "brc_batch_cash_receipts"]) {
+        assert.ok(registeredTools.get(name).schema?.confirmCounterpartyExplicit);
+    }
+});
 const enabledToolCount = [...registeredTools.keys()].filter((toolName) => isToolEnabled(toolName)).length;
 function schemaHasOptionalConnectionRef(schema) {
     const field = schema.connectionRef;
@@ -57,28 +67,8 @@ test("register_all_tools includes brc_red_help", () => {
     assert.ok(registeredTools.has("brc_red_help"));
     assert.equal(isToolEnabled("brc_red_help"), true);
 });
-test("register_all_tools includes brc_route_request", () => {
-    assert.ok(registeredTools.has("brc_route_request"));
-    assert.equal(isToolEnabled("brc_route_request"), true);
-    // Remains credential-exempt, but accepts optional connectionRef so connected
-    // sessions can embed a stable connectionBinding in the routeToken.
-    assert.ok(CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has("brc_route_request"));
-    const tool = registeredTools.get("brc_route_request");
-    assert.ok(tool);
-    assert.match(tool.description, /how do I/i);
-    assert.match(tool.description, /add a customer/i);
-    assert.match(tool.description, /routeToken/i);
-    assert.match(tool.description, /\bread\b/i);
-    assert.match(tool.description, /\bcreate\b/i);
-    assert.match(tool.description, /\bupdate\b/i);
-    assert.match(tool.description, /\bdelete\b/i);
-    assert.match(tool.description, /\bcorrect\b/i);
-    assert.match(tool.description, /\bundo\b/i);
-    assert.match(tool.description, /\breverse\b/i);
-    assert.match(tool.description, /\bemail\b/i);
-    assert.match(tool.description, /\bbatch actions\b/i);
-    assert.ok(tool.schema.message);
-    assert.equal(schemaHasOptionalConnectionRef(tool.schema), true);
+test("register_all_tools omits the public router", () => {
+    assert.equal(registeredTools.has("brc_route_request"), false);
 });
 test("register_all_tools includes read-only brc_generate_support_report", () => {
     assert.ok(registeredTools.has("brc_generate_support_report"));
@@ -98,16 +88,13 @@ test("register_all_tools includes brc_resolve_book_transaction_type", () => {
     assert.ok(tool);
     assert.match(tool.description, /bookTranTypeId/i);
 });
-test("transactional tools require routeToken in registered schema", () => {
-    const createCustomer = registeredTools.get("brc_create_customer");
-    assert.ok(createCustomer?.schema?.routeToken);
-    assert.match(createCustomer.description, /routeToken/i);
-    const createInvoice = registeredTools.get("brc_create_sales_invoice");
-    assert.ok(createInvoice?.schema?.routeToken);
-    const help = registeredTools.get("brc_red_help");
-    assert.equal(help?.schema?.routeToken, undefined);
-    const connect = registeredTools.get("brc_start_company_connection");
-    assert.equal(connect?.schema?.routeToken, undefined);
+test("transactional tools expose direct confirmation without a route token", () => {
+    for (const name of ["brc_create_customer", "brc_create_sales_invoice"]) {
+        const tool = registeredTools.get(name);
+        assert.ok(tool.schema?.confirmWrite);
+        assert.equal(tool.schema?.routeToken, undefined);
+        assert.doesNotMatch(tool.description, /routeToken/i);
+    }
 });
 test("brc_red_help does not require company credentials", () => {
     assert.ok(CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has("brc_red_help"));
@@ -122,16 +109,8 @@ test("register_all_tools includes brc_get_help_resource_details", () => {
     assert.ok(registeredTools.has("brc_get_help_resource_details"));
     assert.equal(isToolEnabled("brc_get_help_resource_details"), true);
 });
-test("register_all_tools includes brc_open_edu_admin", () => {
-    assert.ok(registeredTools.has("brc_open_edu_admin"));
-    assert.equal(isToolEnabled("brc_open_edu_admin"), true);
-});
-test("brc_open_edu_admin does not require company credentials", () => {
-    assert.ok(CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has("brc_open_edu_admin"));
-    const tool = registeredTools.get("brc_open_edu_admin");
-    assert.ok(tool);
-    assert.match(tool.description, /Does not bypass authentication/i);
-    assert.match(tool.description, /Microsoft Entra sign-in/i);
+test("public tools omit the protected education administration operation", () => {
+    assert.equal(registeredTools.has("brc_open_edu_admin"), false);
 });
 test("brc_get_help_resource_details does not require company credentials", () => {
     assert.ok(CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has("brc_get_help_resource_details"));
@@ -166,10 +145,10 @@ test("adding brc_find_help_resources does not reduce registered enabled tools un
     assert.ok(registeredTools.has("brc_get_help_resource_details"));
     assert.ok(registeredTools.has("brc_generate_support_report"));
     assert.ok(registeredTools.has("brc_resolve_book_transaction_type"));
-    assert.equal(enabledToolCount, 159);
+    assert.equal(enabledToolCount, 157);
 });
 test("every registered production tool has all three explicit safety hints", () => {
-    assert.equal(registeredTools.size, 159);
+    assert.equal(registeredTools.size, 157);
     for (const [name, tool] of registeredTools) {
         assert.equal(typeof tool.annotations.readOnlyHint, "boolean", name);
         assert.equal(typeof tool.annotations.openWorldHint, "boolean", name);
@@ -177,7 +156,7 @@ test("every registered production tool has all three explicit safety hints", () 
     }
 });
 test("every registered production tool has a non-empty unique human-readable title", () => {
-    assert.equal(registeredTools.size, 159);
+    assert.equal(registeredTools.size, 157);
     const titles = new Set();
     for (const [name, tool] of registeredTools) {
         assert.equal(tool.title, tool.title.trim(), name);
@@ -203,32 +182,45 @@ test("development-only tools have explicit annotation entries", () => {
         assert.equal(metadata.annotations.title, metadata.title, name);
     }
 });
-test("development-only tools receive annotation titles through the real registration path", () => {
+test("operator-only tools stay out of the public catalogue in development mode", () => {
     const previous = redServerConfig.allowDevMode;
     try {
         redServerConfig.allowDevMode = true;
         const developmentTools = captureRegisteredTools();
-        assert.equal(developmentTools.size, 163);
+        assert.equal(developmentTools.size, 157);
         for (const name of [
             "brc_get_dev_mode_details",
             "brc_dev_diagnose_company_processing_settings",
             "brc_set_company_api_key",
             "brc_get_connection_store_diagnostics",
         ]) {
-            const tool = developmentTools.get(name);
-            assert.ok(tool, name);
-            assert.equal(tool.annotations.title, tool.title, name);
-            assert.ok(tool.annotations.title.trim(), name);
+            assert.equal(developmentTools.has(name), false, name);
         }
     }
     finally {
         redServerConfig.allowDevMode = previous;
     }
 });
-test("central metadata registry covers every production and dev-exposable tool", () => {
+test("central metadata registry covers every production, dev-exposable and staging-only tool", () => {
     const annotationNames = Object.keys(TOOL_ANNOTATIONS).sort();
     const titleNames = Object.keys(TOOL_TITLES).sort();
-    assert.equal(annotationNames.length, 163);
+    // The registry also retains metadata for internal tools excluded from public registration.
+    const internalNames = [
+        "brc_route_request",
+        "brc_set_company_api_key",
+        "brc_get_connection_store_diagnostics",
+        "brc_get_dev_mode_details",
+        "brc_dev_diagnose_company_processing_settings",
+        "brc_open_edu_admin",
+    ];
+    // Verification tools are registered only by the staging OAuth route.
+    const stagingOnlyNames = ["brc_connection_challenge", "brc_connection_verification_status"];
+    for (const name of stagingOnlyNames) {
+        assert.equal(registeredTools.has(name), false, name);
+        assert.equal(hostedTools.has(name), false, name);
+    }
+    const expectedNames = new Set([...registeredTools.keys(), ...hostedTools.keys(), ...internalNames, ...stagingOnlyNames]);
+    assert.deepEqual(annotationNames, [...expectedNames].sort());
     assert.deepEqual(titleNames, annotationNames);
     const titles = new Set();
     for (const name of annotationNames) {
@@ -242,6 +234,20 @@ test("central metadata registry covers every production and dev-exposable tool",
         const metadata = getToolMetadata(name);
         assert.equal(metadata.annotations.title, title, name);
         titles.add(title);
+    }
+});
+test("hosted email previews have read-only metadata and factual descriptions", () => {
+    for (const suffix of ["email_statement", "sales_invoice_email", "quote_email"]) {
+        const name = `brc_preview_${suffix}`;
+        const preview = hostedTools.get(name);
+        assert.ok(preview, name);
+        assert.equal(registeredTools.has(name), false, name);
+        assert.equal(preview.title, getToolMetadata(name).title, name);
+        assert.deepEqual(preview.annotations, {
+            title: preview.title, readOnlyHint: true, openWorldHint: false, destructiveHint: false,
+        }, name);
+        assert.match(preview.description, /^Prepares .* email for review/i, name);
+        assert.match(preview.description, /Does not send email or alter the customer record/i, name);
     }
 });
 test("registered annotations retain the central safety hints exactly", () => {
@@ -259,7 +265,7 @@ test("real MCP tools/list serializes titles inside annotations for representativ
         await mcpServer.connect(serverTransport);
         await client.connect(clientTransport);
         const response = await client.listTools();
-        assert.equal(response.tools.length, 159);
+        assert.equal(response.tools.length, 157);
         const representativeNames = [
             "brc_list_customers",
             "brc_create_customer",
@@ -297,8 +303,8 @@ test("real production tools/list emits policy-neutral factual descriptions", asy
         await mcpServer.connect(serverTransport);
         await client.connect(clientTransport);
         const response = await client.listTools();
-        assert.equal(response.tools.length, 159);
-        assert.equal(new Set(response.tools.map((tool) => tool.name)).size, 159);
+        assert.equal(response.tools.length, 157);
+        assert.equal(new Set(response.tools.map((tool) => tool.name)).size, 157);
         for (const tool of response.tools) {
             const description = tool.description ?? "";
             assert.ok(description.trim(), `${tool.name}: empty description`);
@@ -312,11 +318,11 @@ test("real production tools/list emits policy-neutral factual descriptions", asy
             assert.doesNotMatch(description, /(?:[A-Za-z0-9+/]{80,}={0,2}|(?:\\u[0-9a-fA-F]{4}){4,})/u);
         }
         const createInvoice = response.tools.find((tool) => tool.name === "brc_create_sales_invoice");
-        assert.ok(createInvoice?.description?.includes("Requires a valid routeToken"));
+        assert.doesNotMatch(createInvoice?.description ?? "", /routeToken/i);
         assert.ok(createInvoice?.description?.includes("A call without confirmWrite"));
         assert.ok(createInvoice?.description?.includes("Requires confirmCounterpartyExplicit: true; confirmation is scoped"));
         const createSupplier = response.tools.find((tool) => tool.name === "brc_create_supplier");
-        assert.ok(createSupplier?.description?.includes("Opening-balance fields are not posted by this tool; supplier opening balances are entered directly in Big Red Cloud."));
+        assert.ok(createSupplier?.description?.includes("Opening balances are entered separately in Big Red Cloud."));
         assert.doesNotMatch(createSupplier?.description ?? "", /warn them|if the user/i);
         const updateBankAccount = response.tools.find((tool) => tool.name === "brc_update_bank_account");
         assert.ok(updateBankAccount?.description?.includes("An unconfirmed call returns a plain-English change preview. Explicit confirmation is required before the update is applied."));
@@ -361,12 +367,12 @@ test("Claude catalogue omits redundant getting_started and company_options tools
     assert.ok(registeredTools.has("brc_start_company_connection"));
     assert.ok(registeredTools.has("brc_confirm_company_connection"));
     assert.ok(registeredTools.has("brc_list_company_contexts"));
-    assert.ok(registeredTools.has("brc_route_request"));
+    assert.equal(registeredTools.has("brc_route_request"), false);
     assert.ok(registeredTools.has("brc_red_help"));
     assert.ok(registeredTools.has("brc_find_help_resources"));
     assert.ok(registeredTools.has("brc_resolve_book_transaction_type"));
     assert.ok(registeredTools.has("brc_generate_support_report"));
-    assert.equal(enabledToolCount, 159);
+    assert.equal(enabledToolCount, 157);
 });
 function deferredSearchScore(description, query) {
     const haystack = description.toLowerCase();
@@ -404,7 +410,7 @@ test("gateway tool descriptions outrank newest tools for Claude deferred connect
     assertGatewayOutranksNewestTools("which companies are connected", "brc_list_company_contexts");
     assertGatewayOutranksNewestTools("show connected companies", "brc_list_company_contexts");
     assertGatewayOutranksNewestTools("connected-company contexts", "brc_list_company_contexts");
-    assertGatewayOutranksNewestTools("create a sales invoice", "brc_route_request");
+    assertGatewayOutranksNewestTools("creates a sales invoice", "brc_create_sales_invoice");
     assertGatewayOutranksNewestTools("how do I add a customer", "brc_red_help");
 });
 test("brc_start_company_connection description contains factual deferred-search wording", () => {

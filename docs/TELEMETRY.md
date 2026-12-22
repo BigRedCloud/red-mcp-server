@@ -1,12 +1,13 @@
-# Red telemetry identity (non-OAuth)
+# Red telemetry identity
 
 Telemetry configuration is for deployment operators, not hosted RED customers. See the canonical [environment-variable reference](environment-variables.md#telemetry) for `APPLICATIONINSIGHTS_CONNECTION_STRING`, deployment labels and safe placeholder formats. Configure identifiers privately; do not publish a live telemetry connection string.
 
-Red attaches **anonymous** Application Insights dimensions so operators can
-approximate repeat browsers/devices separately from confirmed connection flows.
+Red records two separate kinds of operational data:
 
-These metrics are **not** verified Big Red Cloud users. Until BRC OAuth exists,
-do not describe them as unique authenticated users.
+- **Usage telemetry** approximates repeat browsers, devices and tool activity. These metrics are **not** verified Big Red Cloud users and are not company access audit records.
+- **Company access audit records** record sign-in, company activation, assistant approval, token exchange, tool access and revocation. Those records are linked to a signed-in account. The account email is stored encrypted. Do not describe audit records as anonymous.
+
+Hosted `/mcp` uses RED OAuth. Copilot uses Microsoft Entra. Usage telemetry still does not prove which person operated a signed-in account.
 
 ## Identifiers
 
@@ -19,8 +20,8 @@ do not describe them as unique authenticated users.
 | `red.connected_company_count` | Count of companies loaded for the request/session. |
 | `red.tool_name` | MCP tool name when a tool handler runs. |
 
-The anonymous client id is also mapped to Application Insights **user id** via
-OpenTelemetry `enduser.pseudo.id`. **Authenticated user id is never set.**
+The usage-telemetry client id is also mapped to Application Insights **user id** via
+OpenTelemetry `enduser.pseudo.id`. Usage telemetry does not set an authenticated user id. Company access audit records use a separate owner pseudonym linked to the signed-in account.
 
 ## Downstream Big Red Cloud failures
 
@@ -57,17 +58,17 @@ The downloadable support diagnostic (`brc_generate_support_report`) may include:
 | `telemetryConnectionSessionId` | `customDimensions["red.connection_session_id"]` |
 | `telemetryClientId` | `customDimensions["red.telemetry_client_id"]` |
 
-These are anonymous diagnostic identifiers, not authenticated Big Red Cloud
+These are usage-telemetry diagnostic identifiers, not authenticated Big Red Cloud
 identities. Support can use the connection-session identifier to locate related
 Application Insights events. The report may also contain MCP/session or
 connection diagnostic identifiers when available, but never raw connection
-references or credentials.
+references or credentials. Company access audit records remain a separate trail linked to the signed-in account.
 
 ## Initiating request capture
 
-Red captures only the natural-language instruction passed to `brc_route_request`
-(`message`). It does not receive the full ChatGPT, Claude or Mistral conversation
-transcript.
+When a request is routed through `brc_route_request`, Red captures only the
+natural-language instruction passed as `message`. It does not receive the full
+ChatGPT, Claude or Mistral conversation transcript.
 
 Captured routing text is length-limited (400 characters). API keys, bearer
 tokens, passwords, authorisation values, route tokens and connection references
@@ -76,14 +77,16 @@ invent one; the support report uses an action summary instead.
 
 ## Privacy
 
-Anonymous diagnostic identifiers (`red.telemetry_client_id`,
+Usage-telemetry diagnostic identifiers (`red.telemetry_client_id`,
 `red.connection_session_id`) are not authenticated Big Red Cloud identities.
 
-Never sent to telemetry:
+Never sent to usage telemetry:
 
 - API keys, passwords, email addresses, or authenticated user identity
-- `connectionRef`, claim/confirmation codes, `routeToken` values, authorisation headers, or raw MCP session IDs
+- Claim/confirmation codes, `routeToken` values, authorisation headers, or raw MCP session IDs
 - Request bodies, invoice/customer/supplier payloads, or company credentials
+
+Company access audit records are linked to a signed-in account. The account email is stored encrypted in the audit directory. Those records are not anonymous.
 
 Safe failure telemetry **may** include `red.company_id` and `red.record_id` when
 those identifiers are known. Do not treat their presence as a full accounting
@@ -94,17 +97,18 @@ do not block users.
 
 ## Approximate vs verified
 
-- **Unique clients** ≈ distinct anonymous browser/device cookies. Clearing
+- **Unique clients** ≈ distinct usage-telemetry browser/device cookies. Clearing
   cookies/localStorage or switching device/browser creates another client id.
-- **Connection sessions** = confirmed connection flows (claim successes).
+- **Connection sessions** = confirmed connection flows.
 - Neither equals a verified BRC user account.
+- Company access audit records are linked to a signed-in account and are not anonymous.
 
 ## MCP request ordering
 
 Telemetry context is prepared in this order on each MCP request:
 
 1. Resolve MCP session id
-2. Resolve confirmed connection (`connectionRef` from tools/call args, session binding, or client claim)
+2. Resolve the confirmed connection for the current session or hosted OAuth grant
 3. Rehydrate company credentials into the session key store
 4. Load `saveConnectionTelemetry` record for that connection id
 5. Count companies from the connection store (not an empty in-memory map)
@@ -117,7 +121,7 @@ Safe diagnostics log only booleans and counts (never id values):
 
 ## Kusto validation queries
 
-### Unique anonymous clients
+### Unique usage-telemetry clients
 
 ```kusto
 requests
@@ -199,3 +203,9 @@ union requests, traces, dependencies
 | project timestamp, itemType, name, customDimensions
 | order by timestamp asc
 ```
+
+The public MCP catalogue uses direct accounting tools. It has no router message input. Public accounting activity reports omit telemetry identifiers, internal session data, and recorded request and response bodies.
+
+## Company access audit records
+
+Hosted company authorization events are recorded separately from usage telemetry. They are linked to a signed-in account. The account email is stored encrypted. Operators investigating access should use those audit records, not usage-telemetry client identifiers. See [verified company onboarding](red-verified-company-onboarding.md).

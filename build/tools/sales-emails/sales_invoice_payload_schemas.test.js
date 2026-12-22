@@ -4,6 +4,25 @@ import { enforceSalesProductLineProductIdOrThrow } from "../general/payloads_too
 import { buildSalesVatCategoryContext, enforceSalesVatCategoryOrThrow, setSalesVatCategoryContextLoaderForTests, } from "../../guards/sales_vat_category.js";
 import { createSalesInvoiceWithGeneratingReference } from "./sales_entry_inv_tools.js";
 import { validateGeneratedReferenceSalesInvoicePayload } from "./sales_invoice_payload_schemas.js";
+import { salesInvoiceBatchItemSchema } from "../general/batch_tools.js";
+import { salesInvoiceSalesRepPayload } from "./sales_invoice_sales_rep.js";
+for (const fields of [{}, { saleRepId: 2 }, { saleRepCode: "REP" }, { saleRepId: 2, saleRepCode: "REP" }]) {
+    test(`optional invoice Sales Rep contract: ${Object.keys(fields).join(",") || "omitted"}`, () => {
+        const payload = twoLineInvoice();
+        delete payload.saleRepId;
+        delete payload.saleRepCode;
+        Object.assign(payload, fields);
+        const codeOnly = "saleRepCode" in fields && !("saleRepId" in fields);
+        assert.equal(validateGeneratedReferenceSalesInvoicePayload(payload).valid, !codeOnly);
+        // The structural MCP contract exposes optional fields; cross-field checks
+        // run before preview/write in the shared full invoice validator.
+        assert.equal(salesInvoiceBatchItemSchema.safeParse({ opCode: 1, item: payload }).success, true);
+        if (codeOnly)
+            assert.throws(() => salesInvoiceSalesRepPayload(payload), /code alone does not select/);
+        else
+            assert.deepEqual(salesInvoiceSalesRepPayload(payload), fields);
+    });
+}
 function analysisEntry(overrides) {
     return {
         id: 0,
@@ -60,7 +79,6 @@ function validInvoice(lines, overrides = {}) {
         quoteId: 0,
         netGoods: 0,
         netServices: 0,
-        customFields: [],
         productTrans: lines,
         ...overrides,
     };

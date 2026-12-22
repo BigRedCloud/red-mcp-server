@@ -186,3 +186,22 @@ test("connection credentials are isolated by connection ID", async () => {
     assert.equal((await store.getCredentialForCompany(connectionA, "Company A"))?.companyName, "Company A");
     assert.equal((await store.getCredentialForCompany(connectionB, "Company B"))?.companyName, "Company B");
 });
+test("a retained session-bound confirmation code can be redeemed by only one concurrent request", async () => {
+    const { createPendingConnection, getConnectionStore, claimConnectionCodeForSession, issueConfirmationCodeForConnectToken } = await loadConnectionStoreModule();
+    const session = uniqueId("originating-session");
+    const pending = await createPendingConnection(session);
+    const store = getConnectionStore();
+    await store.completePendingConnection(pending.connectToken);
+    await store.saveConnectedCompanies(pending.connectionId, [{
+            companyName: "Concurrency fixture", apiKey: "synthetic-key", expiresAt: Date.now() + 60_000,
+            credentialValidatedAt: Date.now(),
+        }]);
+    const issued = await issueConfirmationCodeForConnectToken(pending.connectToken);
+    assert.ok(issued);
+    await assert.rejects(claimConnectionCodeForSession(issued.confirmationCode, uniqueId("wrong-session")));
+    const races = await Promise.allSettled(Array.from({ length: 8 }, () => claimConnectionCodeForSession(issued.confirmationCode, session)));
+    assert.equal(races.filter(result => result.status === "fulfilled").length, 1);
+    assert.equal(await store.getConnectionByConfirmationCode(issued.confirmationCode), null);
+    await assert.rejects(claimConnectionCodeForSession(issued.confirmationCode, session));
+    await assert.rejects(claimConnectionCodeForSession(issued.confirmationCode, uniqueId("new-session")));
+});

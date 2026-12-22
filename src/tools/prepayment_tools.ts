@@ -1,3 +1,4 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../server.js";
 import {
@@ -5,7 +6,6 @@ import {
   brcJsonRequest,
   companyNameSchema,
   jsonResponse,
-  textResponse,
 } from "../shared.js";
 
 const prepaymentIdSchema = z
@@ -109,8 +109,6 @@ function buildPrepaymentSummary(args: {
     `Reference: ${args.reference}`,
     `Total: ${args.total}`,
     args.timestamp ? `Timestamp: ${args.timestamp}` : undefined,
-    args.firstDetail ? `Detail 1: ${args.firstDetail}` : undefined,
-    args.secondDetail ? `Detail 2: ${args.secondDetail}` : undefined,
     "",
     args.action === "create"
       ? "If this is correct, confirm that you want to create this prepayment."
@@ -212,7 +210,7 @@ export function registerPrepaymentTools(server: ServerType) {
       });
 
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           buildPrepaymentSummary({
             companyName,
             action: "create",
@@ -282,7 +280,7 @@ export function registerPrepaymentTools(server: ServerType) {
       });
 
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           buildPrepaymentSummary({
             companyName,
             action: "update",
@@ -321,7 +319,7 @@ export function registerPrepaymentTools(server: ServerType) {
     },
     async ({ companyName, id, timestamp, confirmWrite }) => {
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           [
             "Prepayment delete preview — not deleted yet",
             "",

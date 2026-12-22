@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { loadCustomerDocsForHelpSearch } from "../../brc-edu/customer-docs/customer-docs-index-store.js";
 import { loadFreshdeskArticlesForHelpSearch } from "../../brc-edu/freshdesk/freshdesk-help-search.js";
-import { detectHelpMode } from "../../brc-edu/help/help-mode.js";
+import { detectHelpMode, isRedHelpCompanyConnectionQuery } from "../../brc-edu/help/help-mode.js";
+import { publicTextResponse } from "../../public_tool_content.js";
 import { getHelpResourceDetails, helpResourceDetailResponse, } from "../../brc-edu/help/help-resource-details.js";
 import { HELP_RESOURCE_SOURCES } from "../../brc-edu/help/help-resource-types.js";
 import { buildUnifiedFindHelpResourcesResponse, unifiedFindHelpResourcesMcpContent, } from "../../brc-edu/help/unified-help-search.js";
@@ -27,6 +28,7 @@ export const RED_HELP_TOOL_DESCRIPTION = [
     "Covers topics including sales invoices, purchases, customers, suppliers, banking, VAT, reports and company setup.",
     "Searches Freshdesk, YouTube, BRC Edu, webinars and screenshots.",
     "Read-only and available without a connected company.",
+    "UI guidance in returned resources is official reference material; RED does not change company setup.",
 ].join(" ");
 export const FIND_HELP_RESOURCES_TOOL_DESCRIPTION = [
     "Searches Big Red Cloud customer help across Freshdesk support articles, customer documentation, recorded webinar videos and upcoming webinars.",
@@ -99,13 +101,16 @@ export async function runUnifiedHelpSearchPipeline(question, options) {
         sourceFilter: options?.source ?? "all",
     }));
 }
-export function registerHelpResourcesTools(server) {
-    server.tool("brc_red_help", RED_HELP_TOOL_DESCRIPTION, {
+export function registerHelpResourcesTools(server, oauthGuidance) {
+    server.tool("brc_red_help", oauthGuidance ? RED_HELP_TOOL_DESCRIPTION + " Also explains missing companies and how to reconnect RED for fresh company authorisation." : RED_HELP_TOOL_DESCRIPTION, {
         query: z
             .string()
             .min(1)
             .describe("Text after the red-help command, for example how do I add a sales invoice or add a customer manually."),
     }, async ({ query }) => {
+        if (oauthGuidance && (isRedHelpCompanyConnectionQuery(query) || /\breconnect(?:ing)?\s+RED\b/i.test(query))) {
+            return publicTextResponse(oauthGuidance());
+        }
         return runUnifiedHelpSearchPipeline(ensureRedHelpQueryForUnifiedSearch(query));
     });
     registerFindHelpResourcesTool(server);

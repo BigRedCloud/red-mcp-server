@@ -4,15 +4,22 @@ import {
   createHash,
   randomBytes,
 } from "node:crypto";
+import { isPersistentEncryptionKey, requiresProductionSecurityStorage } from "./connection_storage_config.js";
 
 const ALGORITHM = "aes-256-gcm";
 const IV_LENGTH = 12;
 
-function resolveEncryptionKey(): Buffer {
-  const fromEnv =
-    process.env.RED_CONNECT_ENCRYPTION_KEY?.trim() ||
-    process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim();
+export function resolveCredentialEncryptionMaterial(): string | undefined {
+  const key = process.env.RED_CONNECT_ENCRYPTION_KEY?.trim();
+  if (requiresProductionSecurityStorage() || process.env.RED_CONNECT_COSMOS_ENDPOINT !== undefined) {
+    if (!isPersistentEncryptionKey(key)) throw new Error("Independent RED credential encryption key required.");
+    return key;
+  }
+  return key || process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim();
+}
 
+function resolveEncryptionKey(): Buffer {
+  const fromEnv = resolveCredentialEncryptionMaterial();
   if (!fromEnv) {
     throw new Error(
       "RED_CONNECT_ENCRYPTION_KEY is required when using encrypted persistent connection storage."

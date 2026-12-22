@@ -1,14 +1,14 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../server.js";
 import {
   brcJsonRequest,
   companyNameSchema,
   jsonResponse,
-  textResponse,
 } from "../shared.js";
 import { registerListTool } from "./general/list_tools.js";
 
-const vatRateItemSchema = z.object({
+const vatRateItemSchema = z.strictObject({
   id: z.number().int(),
   percentage: z.number(),
   orderIndex: z.number().int(),
@@ -17,7 +17,7 @@ const vatRateItemSchema = z.object({
   vatCategoryId: z.number().int().positive(),
 });
 
-const vatCategoryRateSchema = z.object({
+const vatCategoryRateSchema = z.strictObject({
   vatCategoryId: z.number().int().positive(),
   vatRates: z.array(vatRateItemSchema).min(1),
 });
@@ -64,7 +64,7 @@ export function registerSalesVatTools(server: ServerType) {
 
       if (!vatCategoryRates?.length) {
         if (legacyEffectiveDate) {
-          return textResponse(
+          return publicTextResponse(
             "brc_process_vat_category_rates requires a full vatCategoryRates array matching POST /v1/vatCategories/vatRates. effectiveDate alone is not a valid BRC payload."
           );
         }
@@ -75,7 +75,7 @@ export function registerSalesVatTools(server: ServerType) {
       }
 
       if (!confirmProcess) {
-        return textResponse(
+        return publicTextResponse(
           "This is a setup-level VAT configuration action. Set confirmProcess: true to run it."
         );
       }

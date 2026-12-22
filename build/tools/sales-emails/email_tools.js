@@ -1,6 +1,16 @@
+import { createHash, randomBytes } from "node:crypto";
+import { getConnectionStore, getMcpSessionContext } from "../../auth/connection_store.js";
+import { ownerKey } from "../../auth/entra_store.js";
+import { publicOAuthRequest } from "../../auth/public_mcp_oauth.js";
+import { decryptCredentialSecret, encryptCredentialSecret } from "../../auth/credential_encryption.js";
+import { verifyOriginalRequest } from "../../routing/original-request.js";
+import { emailPreviewCheck, hostedEmailSendProof, previewRequired } from "../../direct_write_guard.js";
+import { StatementEmailError } from "../../guards/hosted_write_outcome.js";
+import { publicTextResponse } from "../../public_tool_content.js";
+import { emailPreviewDiagnosticLocator, emailPreviewDiagnosticsEnabled, newEmailPreviewDiagnostic, recordEmailPreviewDiagnostic, recordEmailPreviewSpan } from "../../telemetry/email_preview.js";
 import { z } from "zod";
-import { brcJsonRequest, companyNameSchema, jsonResponse, textResponse, } from "../../shared.js";
-import { enforceTransactionSettingsOrThrow, getCompanyProcessingSettings, } from "../../guards/company_processing_settings.js";
+import { brcFetch, brcJsonRequest, normaliseCompanyName, companyNameSchema, jsonResponse, } from "../../shared.js";
+import { getCompanyProcessingSettings, } from "../../guards/company_processing_settings.js";
 import { buildRecipientEmailRequiredResponse, resolveCustomerEmailForEmailDocument, } from "../../guards/document_draft_details.js";
 const optionalEmailFields = {
     fromAddress: z
@@ -30,7 +40,7 @@ const optionalEmailFields = {
     confirmSend: z
         .boolean()
         .default(false)
-        .describe("Must be true only after the user has reviewed the email preview and explicitly confirmed sending."),
+        .describe("After the user explicitly confirms the latest preview, repeat its tool arguments exactly and set confirmSend to true. Preserve any one-off recipient override."),
 };
 //normalise the email list to an array of unique email addresses
 function normaliseEmailList(args) {
@@ -50,7 +60,7 @@ function normaliseEmailList(args) {
 }
 //build the text for the multi-recipient choice
 function buildMultiRecipientChoiceText(args) {
-    return textResponse([
+    return publicTextResponse([
         "Email preview — not sent yet",
         "",
         `Document: ${args.documentLabel}`,
@@ -95,11 +105,14 @@ function buildEmailDraftText(args) {
                 : "Not provided"}`,
             ...bccLine,
         ];
-    return textResponse([
+    return publicTextResponse([
         "Email preview — not sent yet",
         "",
         `Document: ${args.documentLabel}`,
+        `Company: ${args.companyName}`,
+        ...(args.statementFields ? Object.entries(args.statementFields).map(([field, value]) => `${field}: ${String(value)}`) : []),
         ...recipientLines,
+        ...(args.recipientOverride ? ["Recipient override applies to this send only."] : []),
         `From: ${args.fromAddress && args.fromAddress.trim()
             ? args.fromAddress
             : "Default Big Red Cloud sender"}`,
@@ -110,6 +123,7 @@ function buildEmailDraftText(args) {
             : "Default Big Red Cloud email message.",
         "",
         'Reply with "Yes, send it" to send this email, or tell me what to change.',
+        ...(args.previewId ? [`Preview ID: ${args.previewId}`, "Use this ID only after the user approves this preview."] : []),
         "",
         "Create/post confirmation and email send confirmation are separate steps.",
     ].join("\n"));
@@ -127,21 +141,18 @@ function documentTypeLabelForPath(path) {
     return "document";
 }
 async function resolveRecipientsForEmailSend(args) {
-    let recipients = normaliseEmailList({
+    const recipients = normaliseEmailList({
         toAddress: args.toAddress,
         toAddresses: args.toAddresses,
     });
-    if (recipients.length === 0) {
-        const customerEmail = await resolveCustomerEmailForEmailDocument({
-            companyName: args.companyName,
-            path: args.path,
-            documentArgs: args.documentArgs,
-        });
-        if (customerEmail) {
-            recipients = [customerEmail];
-        }
-    }
-    return recipients;
+    if (recipients.length)
+        return { recipients, recipientOverride: true };
+    const customerEmail = await resolveCustomerEmailForEmailDocument({
+        companyName: args.companyName,
+        path: args.path,
+        documentArgs: args.documentArgs,
+    });
+    return { recipients: customerEmail ? [customerEmail] : [], recipientOverride: false };
 }
 function applyOptionalEmailFields(payload, fields) {
     if (fields.fromAddress !== undefined) {
@@ -173,32 +184,127 @@ function buildStatementPreflightPayload(rest) {
     }
     return payload;
 }
-function enforceStatementEmailSettings(settings, rest) {
-    enforceTransactionSettingsOrThrow(settings, "statement", buildStatementPreflightPayload(rest));
+const emailPreviewTtlMs = 5 * 60_000;
+const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function hostedEmailSlot(toolName) {
+    const ctx = getMcpSessionContext();
+    const auth = publicOAuthRequest.getStore();
+    if (!auth || !ctx?.hostedWriteOwner || !ctx.sessionId || !ctx.connectionId)
+        return;
+    // Older access records can reconnect with the same verified token until they refresh.
+    const grantBinding = auth.grantFamilyBinding
+        ? ["grant-family", auth.grantFamilyBinding]
+        : ["legacy-access-token", digest(["hosted-email-legacy-token", auth.token])];
+    return { sessionId: ctx.sessionId, connectionId: ctx.connectionId,
+        key: digest(["hosted-email-v2", ctx.hostedWriteOwner, grantBinding, ctx.connectionId, toolName]) };
 }
-function registerEmailSendTool(server, toolName, description, path, idField, idSchema, extraShape = {}) {
-    server.tool(toolName, description, {
+function emailDiagnosticLocator(slot, company, previewId) {
+    const auth = publicOAuthRequest.getStore();
+    if (!auth || !emailPreviewDiagnosticsEnabled())
+        return;
+    try {
+        return emailPreviewDiagnosticLocator(previewId, {
+            owner: ownerKey(auth.owner), resource: auth.config.resource, session: slot.sessionId,
+            connection: slot.connectionId, company,
+        });
+    }
+    catch { /* Diagnostic scope must never affect delivery. */ }
+}
+function statementMonthBoundary(value, end) {
+    if (typeof value !== "string")
+        return;
+    const match = /^(\d{4})-(0[1-9]|1[0-2])(?:-(\d{2})(?:T00:00:00)?)?$/.exec(value);
+    if (!match || match[1] === "0000")
+        return;
+    const [, year, month, suppliedDay] = match;
+    const date = new Date(`${year}-${month}-01T00:00:00Z`);
+    date.setUTCMonth(date.getUTCMonth() + 1, 0);
+    const day = end ? String(date.getUTCDate()) : "01";
+    if (suppliedDay !== undefined && suppliedDay !== day)
+        return;
+    return `${year}-${month}-${day}T00:00:00`;
+}
+function registerEmailSendTool(server, toolName, description, path, idField, idSchema, extraShape = {}, hosted = false) {
+    const isStatement = path === "/v1/email/sendEmailStatement";
+    const { fromAddress: _senderOverride, ...statementEmailFields } = optionalEmailFields;
+    const previewName = toolName.replace("brc_send_", "brc_preview_");
+    const documentType = documentTypeLabelForPath(path);
+    const { confirmSend: _confirmSend, toAddresses: _toAddresses, sendMode: _sendMode, ...previewEmailFields } = statementEmailFields;
+    if (hosted) {
+        server.tool(toolName, `Sends the ${documentType} email after explicit user approval of the latest preview, identified by its preview ID and company.`, { companyName: companyNameSchema, previewId: z.string().regex(/^ep_[A-Za-z0-9_-]{43}$/) }, async ({ companyName, previewId }) => {
+            const slot = hostedEmailSlot(toolName);
+            if (!slot) {
+                recordEmailPreviewSpan("rejected", "scope_unavailable", "scope");
+                if (emailPreviewDiagnosticsEnabled())
+                    recordEmailPreviewDiagnostic({ ...newEmailPreviewDiagnostic(), result: "scope_unavailable" });
+                return previewRequired();
+            }
+            const company = normaliseCompanyName(companyName);
+            const fingerprint = digest([company, previewId]);
+            const store = getConnectionStore();
+            const delivery = await store.entra.consumeEmailPreview(slot.key, hostedEmailSendProof.getStore(), fingerprint, emailDiagnosticLocator(slot, company, previewId), store.getStoreType());
+            if (!delivery)
+                return previewRequired();
+            await brcFetch(companyName, path, { method: "POST", redirect: "manual", body: decryptCredentialSecret(delivery) });
+            return publicTextResponse("Big Red Cloud accepted the email send request.");
+        });
+    }
+    server.tool(hosted ? previewName : toolName, hosted ? `Prepares a ${documentType} email for review. Shows the proposed recipient and returns a short-lived preview ID. Accepts an explicit one-off recipient override. Does not send email or alter the customer record.` : description, {
         companyName: companyNameSchema,
         //the id field is the id of the document to send the email for
         [idField]: idSchema.describe(`BRC field: ${idField}.`),
         ...extraShape,
-        ...optionalEmailFields,
+        ...(hosted ? {
+            ...previewEmailFields,
+            toAddress: z.string().trim().pipe(z.union([z.email(), z.literal("")])).optional().describe("One-off recipient override."),
+            bccAddresses: z.array(z.string().trim().pipe(z.email())).optional().describe("Explicit BCC recipients."),
+        } : isStatement ? statementEmailFields : optionalEmailFields),
     }, 
     //pass the user's arguments to the function
-    async (args) => {
+    async (args, extra) => {
         const { companyName, fromAddress, toAddress, toAddresses, sendMode, bccAddresses, messageBody, confirmSend, ...rest } = args;
-        //minimal balance from setup/options
-        const statementSettings = path === "/v1/email/sendEmailStatement"
-            ? await getCompanyProcessingSettings(String(companyName))
-            : undefined;
-        if (path === "/v1/email/sendEmailStatement" && rest.minBalance === undefined) {
-            if (statementSettings?.defaultDebtorStatementMinimumBalance !== undefined) {
-                rest.minBalance = statementSettings.defaultDebtorStatementMinimumBalance;
+        // Resolve the minimum before saving any sendable preview.
+        if (isStatement) {
+            if (hosted) {
+                const start = statementMonthBoundary(rest.fromPeriod, false);
+                const end = statementMonthBoundary(rest.toPeriod, true);
+                if (!start || !end || start > end) {
+                    return publicTextResponse("No sendable preview was created. Supply ordered start and end months (YYYY-MM), or exact first-of-month and last-of-month dates.");
+                }
+                rest.fromPeriod = start;
+                rest.toPeriod = end;
+            }
+            if (rest.minBalance === undefined) {
+                try {
+                    const settings = await getCompanyProcessingSettings(String(companyName));
+                    rest.minBalance = settings.defaultDebtorStatementMinimumBalance;
+                }
+                catch {
+                    throw new StatementEmailError("settings_unavailable");
+                }
+            }
+            if (hosted && (typeof rest.minBalance !== "number" || !Number.isFinite(rest.minBalance) || rest.minBalance < 0)) {
+                return publicTextResponse("No sendable preview was created. Supply a statement minimum balance of zero or greater. If omitted, RED uses the company default when it is zero or greater.");
+            }
+            if (rest.minBalance === undefined)
+                throw new StatementEmailError("minimum_balance_required");
+            for (const field of ["fromPeriod", "toPeriod"]) {
+                const period = rest[field];
+                if (typeof period === "string" && /^\d{4}-\d{2}-\d{2}$/.test(period)) {
+                    rest[field] = `${period}T00:00:00`;
+                }
+            }
+        }
+        if (hosted && typeof toAddress === "string" && toAddress.trim()) {
+            const recordPath = isStatement ? "customers" : idField === "quoteId" ? "quotes" : "salesInvoices";
+            const document = await brcFetch(String(companyName), `/v1/${recordPath}/${String(rest[idField])}`);
+            if (Number(document?.id ?? document?.Id) !== rest[idField]) {
+                return publicTextResponse("RED could not verify the selected record. No sendable preview was created.");
             }
         }
         const documentLabel = `${idField} ${String(rest[idField])}`;
         const documentTypeLabel = documentTypeLabelForPath(path);
-        let recipients = await resolveRecipientsForEmailSend({
+        const { recipients, recipientOverride } = await resolveRecipientsForEmailSend({
             companyName: String(companyName),
             path,
             documentArgs: rest,
@@ -211,6 +317,9 @@ function registerEmailSendTool(server, toolName, description, path, idField, idS
                 documentLabel,
                 documentTypeLabel,
             }));
+        }
+        if (hosted && recipients.some(recipient => !z.email().safeParse(recipient).success)) {
+            return publicTextResponse("The stored recipient address is invalid. Supply a valid one-off recipient override to create a sendable preview.");
         }
         //parse the send mode
         const parsedSendMode = sendMode;
@@ -239,10 +348,58 @@ function registerEmailSendTool(server, toolName, description, path, idField, idS
             : Array.isArray(bccAddresses)
                 ? bccAddresses
                 : undefined;
+        // Bind the resolved delivery values as well as the original tool arguments.
+        const statementFields = path === "/v1/email/sendEmailStatement"
+            ? buildStatementPreflightPayload(rest) : undefined;
+        const checkPreview = emailPreviewCheck.getStore();
+        if (checkPreview && !await checkPreview({
+            documentId: rest[idField], statementFields, recipients, sendMode: parsedSendMode,
+            fromAddress, bccAddresses: combinedBcc, messageBody,
+        }))
+            return previewRequired();
+        const payload = {
+            [idField]: rest[idField],
+            toAddress: recipients[0],
+        };
+        for (const key of Object.keys(extraShape)) {
+            if (rest[key] !== undefined)
+                payload[key] = rest[key];
+        }
+        applyOptionalEmailFields(payload, {
+            fromAddress: fromAddress,
+            bccAddresses: combinedBcc,
+            messageBody: messageBody,
+        });
+        // The hosted preview is an encrypted snapshot of the exact request.
+        let previewId;
+        if (hosted) {
+            const slot = hostedEmailSlot(toolName);
+            if (!slot)
+                return previewRequired();
+            const origin = verifyOriginalRequest(extra, { sessionId: slot.sessionId });
+            const previewedAt = Date.now();
+            previewId = "ep_" + randomBytes(32).toString("base64url");
+            const company = normaliseCompanyName(String(companyName));
+            const fingerprint = digest([company, previewId]);
+            const expiresAt = Math.min(previewedAt + emailPreviewTtlMs, origin?.expiresAt ?? Infinity);
+            const store = getConnectionStore().entra;
+            await store.saveWritePreview(slot.key, {
+                previewedAt, requestBinding: origin?.binding,
+                fingerprint,
+                encryptedDelivery: encryptCredentialSecret(JSON.stringify(payload)),
+            }, expiresAt);
+            const locator = emailDiagnosticLocator(slot, company, previewId);
+            if (locator)
+                await store.saveEmailPreviewComparison(locator, slot.key, fingerprint, expiresAt);
+        }
         //if the user has not confirmed the email, build the text for the email draft
-        if (!Boolean(confirmSend)) {
+        if (hosted || !Boolean(confirmSend)) {
             return buildEmailDraftText({
                 documentLabel,
+                companyName: String(companyName),
+                recipientOverride,
+                previewId,
+                statementFields,
                 toAddress: parsedSendMode === "single_with_bcc" && recipients.length
                     ? recipients[0]
                     : recipients.length === 1
@@ -265,9 +422,6 @@ function registerEmailSendTool(server, toolName, description, path, idField, idS
         }
         //if the user has confirmed the email and the send mode is separate, send the email to each recipient separately
         if (parsedSendMode === "separate" && recipients.length > 1) {
-            if (path === "/v1/email/sendEmailStatement" && statementSettings) {
-                enforceStatementEmailSettings(statementSettings, rest);
-            }
             const results = [];
             for (const recipient of recipients) {
                 const individualPayload = {
@@ -299,37 +453,19 @@ function registerEmailSendTool(server, toolName, description, path, idField, idS
                 results,
             });
         }
-        const payload = {
-            [idField]: rest[idField],
-            toAddress: recipients.length > 0
-                ? recipients[0]
-                : typeof toAddress === "string"
-                    ? toAddress
-                    : "",
-        };
-        //apply the extra fields to the payload
-        for (const key of Object.keys(extraShape)) {
-            if (rest[key] !== undefined) {
-                payload[key] = rest[key];
-            }
-        }
-        applyOptionalEmailFields(payload, {
-            fromAddress: fromAddress,
-            bccAddresses: combinedBcc,
-            messageBody: messageBody,
-        });
-        if (path === "/v1/email/sendEmailStatement" && statementSettings) {
-            enforceStatementEmailSettings(statementSettings, rest);
-        }
         return sendEmail(String(companyName), path, payload);
     });
 }
-export function registerEmailTools(server) {
+export function registerEmailTools(server, hosted = false) {
     const supportedEmailTypesNote = "Supported document type only. Red email sending is available for sales invoices, quotes, and customer statements — not for cash receipts, purchases, payments, bank accounts, customers, suppliers, products, reports, or other document types. If the user asks to email an unsupported document type, say Red cannot email it through the current MCP tools, list the supported types, and stop without preparing an email preview or attempting a workaround.";
     //common email rules
     const commonEmailRule = "Do not call this tool with confirmSend=true until the user has reviewed a plain-English email preview and explicitly confirmed they want to send it. The email preview must show the recipient email address clearly before asking for send confirmation. If there is no customer email on file and no recipient override, stop and ask for a recipient email address — do not send. Create/post confirmation and email send confirmation are separate steps. If the user provides multiple recipient addresses, ask whether to send one email using BCC or separate individual emails. Only use sendMode='separate' when the user explicitly chooses separate emails. Do not ask about BCC unless the user provides multiple recipients or asks to copy another address.";
-    registerEmailSendTool(server, "brc_send_sales_invoice_email", `Sends a sales invoice email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendSalesInvoice", "salesInvoiceId", z.number().int().positive());
-    registerEmailSendTool(server, "brc_send_email_statement", `Sends a customer statement email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendEmailStatement", "customerId", z.number().int().positive(), {
+    registerEmailSendTool(server, "brc_send_sales_invoice_email", `Sends a sales invoice email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendSalesInvoice", "salesInvoiceId", z.number().int().positive(), {}, hosted);
+    registerEmailSendTool(server, "brc_send_email_statement", `Sends a customer statement email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendEmailStatement", "customerId", z.number().int().positive(), hosted ? {
+        fromPeriod: z.string().describe("Start month (YYYY-MM), or its first day (YYYY-MM-DD)."),
+        toPeriod: z.string().describe("End month (YYYY-MM), or its last day (YYYY-MM-DD)."),
+        minBalance: z.number().optional().describe("Statement minimum balance. Zero is valid. Negative values are invalid. If omitted, uses the company's configured default when it is zero or greater."),
+    } : {
         fromPeriod: z
             .string()
             .optional()
@@ -342,6 +478,6 @@ export function registerEmailTools(server) {
             .number()
             .optional()
             .describe("Minimum balance threshold for transactions included on the statement."),
-    });
-    registerEmailSendTool(server, "brc_send_quote_email", `Sends a quote email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendQuote", "quoteId", z.number().int().positive());
+    }, hosted);
+    registerEmailSendTool(server, "brc_send_quote_email", `Sends a quote email. ${supportedEmailTypesNote} ${commonEmailRule}`, "/v1/email/sendQuote", "quoteId", z.number().int().positive(), {}, hosted);
 }

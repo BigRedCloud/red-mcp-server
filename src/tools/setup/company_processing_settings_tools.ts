@@ -1,3 +1,4 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 /**
  * Company processing settings MCP tools.
  *
@@ -14,7 +15,7 @@
 
 import { z } from "zod";
 import type { ServerType } from "../../server.js";
-import { companyNameSchema, jsonResponse, textResponse } from "../../shared.js";
+import { companyNameSchema, jsonResponse } from "../../shared.js";
 import {
   formatCompanyProcessingSettings,
   getCompanyProcessingSettings,
@@ -36,26 +37,9 @@ export function registerCompanyProcessingSettingsTools(server: ServerType) {
       "Use this before VAT-sensitive write workflows where possible.",
       "These settings are read-only in Red; changes must be made in Big Red Cloud.",
     ].join(" "),
-    {
-      companyName: companyNameSchema,
-      includeRaw: z
-        .boolean()
-        .default(false)
-        .describe(
-          "If true, includes the raw BRC settings record for operator review. Customer-facing responses should normally leave this false."
-        ),
-    },
-    async ({ companyName, includeRaw }) => {
-      const settings = await getCompanyProcessingSettings(companyName);
-
-      return includeRaw
-        ? jsonResponse({
-            message: "Company processing settings read from BRC.",
-            companyName,
-            settings,
-          })
-        : textResponse(formatCompanyProcessingSettings(settings));
-    }
+    { companyName: companyNameSchema },
+    async ({ companyName }) =>
+      publicTextResponse(formatCompanyProcessingSettings(await getCompanyProcessingSettings(companyName)))
   );
 
   server.tool(
@@ -67,26 +51,9 @@ export function registerCompanyProcessingSettingsTools(server: ServerType) {
       "If Quotes is Unknown, do not assume auto-generate; ask for a quote reference or user confirmation first.",
       "These settings are read-only in Red; changes must be made in Big Red Cloud.",
     ].join(" "),
-    {
-      companyName: companyNameSchema,
-      includeRaw: z
-        .boolean()
-        .default(false)
-        .describe(
-          "If true, includes the raw BRC company setup record for operator review. Customer-facing responses should normally leave this false."
-        ),
-    },
-    async ({ companyName, includeRaw }) => {
-      const settings = await getCompanyReferenceSettings(companyName);
-
-      return includeRaw
-        ? jsonResponse({
-            message: "Company reference settings read from BRC.",
-            companyName,
-            settings,
-          })
-        : textResponse(formatCompanyReferenceSettings(settings));
-    }
+    { companyName: companyNameSchema },
+    async ({ companyName }) =>
+      publicTextResponse(formatCompanyReferenceSettings(await getCompanyReferenceSettings(companyName)))
   );
 
   server.tool(

@@ -10,16 +10,19 @@ import { createConnectionSuccessPage, getConnectionSuccessPage } from "./connect
 import { seedClaimableConnection } from "./connection_test_helpers.js";
 import { decodeStoredApiKey } from "./credential_secret.js";
 import { setCompanyCredentialValidator, resetCompanyCredentialValidator } from "./credential_validation.js";
-import { PENDING_CONNECTION_NEVER_EXPIRES_AT } from "./connection_pending.js";
 process.env.RED_CONNECT_CONNECTION_STORE = "memory";
 process.env.RED_CONNECT_ENCRYPTION_KEY = "test-only-normal-management-encryption";
 const token = () => randomBytes(16).toString("hex");
-test("normal browser management is scoped, CSRF protected and retains the original confirmation code", async (t) => {
+test("normal browser management is scoped, CSRF protected and retains the original confirmation code and expiry", async (t) => {
+    const now = Date.UTC(2026, 10, 24, 12);
+    const confirmationExpiresAt = now + 5 * 60_000;
+    t.mock.timers.enable({ apis: ["Date"], now });
     setCompanyCredentialValidator(async (_name, key) => key.startsWith("valid-") ? { valid: true } : { valid: false, reason: "invalid_or_expired_api_key", message: "Internal error with invalid-secret" });
     t.after(resetCompanyCredentialValidator);
     const store = getConnectionStore(), connectionId = randomUUID(), otherId = randomUUID();
     const connectToken = token(), confirmationCode = token(), otherConfirmation = token();
-    await seedClaimableConnection(store, { connectToken, confirmationCode, connectionId, expiresAt: PENDING_CONNECTION_NEVER_EXPIRES_AT, companies: [{ companyName: 'A <safe> & "name"', apiKey: "valid-A" }, { companyName: "B", apiKey: "valid-B" }] });
+    await seedClaimableConnection(store, { connectToken, confirmationCode, connectionId, expiresAt: confirmationExpiresAt, companies: [{ companyName: 'A <safe> & "name"', apiKey: "valid-A" }, { companyName: "B", apiKey: "valid-B" }] });
+    assert.equal((await store.getConnectionByConfirmationCode(confirmationCode))?.expiresAt, confirmationExpiresAt);
     await seedClaimableConnection(store, { connectToken: token(), confirmationCode: otherConfirmation, connectionId: otherId, companies: [{ companyName: "Other", apiKey: "valid-other" }, { companyName: "B", apiKey: "valid-other-B" }] });
     const success = await createConnectionSuccessPage({ confirmationCode, connectedNames: ["old snapshot"] });
     const context = await resolveNormalManagementContext("success", success.successId);
@@ -100,8 +103,11 @@ test("normal browser management is scoped, CSRF protected and retains the origin
     assert.ok(await store.getConnectionByConfirmationCode(confirmationCode), "empty confirmation must remain unconsumed");
     const empty = await fetch(base + "/page");
     assert.match(await empty.text(), /Add a company before confirming/);
+    t.mock.timers.tick(30_000);
     await post("/connect/companies", { companyName: "Final", apiKey: "valid-final" });
-    assert.equal((await store.getConnectionByConfirmationCode(confirmationCode)).expiresAt, PENDING_CONNECTION_NEVER_EXPIRES_AT);
+    const retained = await store.getConnectionByConfirmationCode(confirmationCode);
+    assert.equal(retained?.confirmationCode, confirmationCode);
+    assert.equal(retained?.expiresAt, confirmationExpiresAt);
     const claimed = await claimConnectionCodeForSession(confirmationCode, randomUUID());
     assert.deepEqual(claimed.companyNames, ["Final"]);
     await assert.rejects(claimConnectionCodeForSession(confirmationCode, randomUUID()), /already been used/);

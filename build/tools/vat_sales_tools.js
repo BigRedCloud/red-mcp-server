@@ -1,7 +1,8 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
-import { brcJsonRequest, companyNameSchema, jsonResponse, textResponse, } from "../shared.js";
+import { brcJsonRequest, companyNameSchema, jsonResponse, } from "../shared.js";
 import { registerListTool } from "./general/list_tools.js";
-const vatRateItemSchema = z.object({
+const vatRateItemSchema = z.strictObject({
     id: z.number().int(),
     percentage: z.number(),
     orderIndex: z.number().int(),
@@ -9,7 +10,7 @@ const vatRateItemSchema = z.object({
     isDefault: z.boolean(),
     vatCategoryId: z.number().int().positive(),
 });
-const vatCategoryRateSchema = z.object({
+const vatCategoryRateSchema = z.strictObject({
     vatCategoryId: z.number().int().positive(),
     vatRates: z.array(vatRateItemSchema).min(1),
 });
@@ -41,12 +42,12 @@ export function registerSalesVatTools(server) {
                 : undefined);
         if (!vatCategoryRates?.length) {
             if (legacyEffectiveDate) {
-                return textResponse("brc_process_vat_category_rates requires a full vatCategoryRates array matching POST /v1/vatCategories/vatRates. effectiveDate alone is not a valid BRC payload.");
+                return publicTextResponse("brc_process_vat_category_rates requires a full vatCategoryRates array matching POST /v1/vatCategories/vatRates. effectiveDate alone is not a valid BRC payload.");
             }
             throw new Error("brc_process_vat_category_rates requires vatCategoryRates with at least one VAT category and its vatRates array.");
         }
         if (!confirmProcess) {
-            return textResponse("This is a setup-level VAT configuration action. Set confirmProcess: true to run it.");
+            return publicTextResponse("This is a setup-level VAT configuration action. Set confirmProcess: true to run it.");
         }
         const response = await brcJsonRequest(companyName, "POST", "/v1/vatCategories/vatRates", vatCategoryRates);
         return jsonResponse({

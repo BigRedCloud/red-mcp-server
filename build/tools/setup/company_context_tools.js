@@ -1,19 +1,35 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 import { z } from "zod";
 import { buildConfirmConnectionCustomerMessage, buildConnectionPresentationInstructions, buildConnectionExpiryMetadata, buildListCompanyContextsCustomerMessage, buildListCompanyContextsExpiryFields, } from "../../auth/connection_presentation.js";
 import { getApiKeyRefusalMessage } from "../../config/mcp_config.js";
-import { companyNameSchema, setApiKeyForCompany, listConnectedCompanyNames, clearCredentialForCompany, clearAllCompanyCredentials, getCredentialForCompany, jsonResponse, textResponse, ensureCredentialsForCurrentSession, resolveActiveMcpSessionId, getCurrentMcpSessionId, getCurrentConnectionId, } from "../../shared.js";
+import { companyNameSchema, setApiKeyForCompany, listConnectedCompanyNames, clearCredentialForCompany, clearAllCompanyCredentials, getCredentialForCompany, jsonResponse, ensureCredentialsForCurrentSession, resolveActiveMcpSessionId, getCurrentMcpSessionId, getCurrentConnectionId, } from "../../shared.js";
 import { redServerConfig, assertApiKeyAllowed, getApiKeyExpirationMs, getPublicBaseUrl, getConnectUrlHostMismatch, getConnectPublicBaseUrlDiagnostics, } from "../../config/server_config.js";
 import { claimConnectionCodeForSession, ClaimConnectionError, createPendingConnection, ensureConnectionStoreInitialized, getConnectionStore, getConnectionStoreTargetName, getDeploymentEnvironmentLabel, enterMcpSessionContext, } from "../../auth/connection_store.js";
 import { resolveClientKeyDetailsForToolSession, clientKeyForClaimInheritance, registerSessionClientKey, logConnectionClaimSaved, } from "../../auth/mcp_http_session.js";
 import { mergeRedTelemetryContext } from "../../telemetry/identity.js";
 import { buildCompanyNotConnectedResponse } from "../../auth/company_connection_errors.js";
 import { formatStartConnectionResponse, START_COMPANY_CONNECTION_TOOL_DESCRIPTION, CONFIRM_COMPANY_CONNECTION_TOOL_DESCRIPTION, LIST_COMPANY_CONTEXTS_TOOL_DESCRIPTION, } from "../../auth/connection_wording.js";
-export function registerCompanyContextTools(server) {
+export async function getCompanyConnectionSnapshot() {
+    await ensureCredentialsForCurrentSession();
+    const companyExpiryInputs = listConnectedCompanyNames().map(companyName => {
+        const credential = getCredentialForCompany(companyName);
+        return {
+            companyName,
+            connected: credential.expiresAt >= Date.now(),
+            credentialType: credential.kind,
+            expiresAt: new Date(credential.expiresAt).toISOString(),
+            expiresAtMs: credential.expiresAt,
+        };
+    });
+    const connectedNames = companyExpiryInputs.filter(company => company.connected).map(company => company.companyName);
+    return { companyExpiryInputs, connectedNames };
+}
+export function registerCompanyContextTools(server, oauthGuidance) {
     server.tool("brc_start_company_connection", START_COMPANY_CONNECTION_TOOL_DESCRIPTION, {}, async () => {
         await ensureConnectionStoreInitialized();
         const sessionId = resolveActiveMcpSessionId();
         if (!sessionId) {
-            return textResponse([
+            return publicTextResponse([
                 "Red could not determine the current MCP session.",
                 "",
                 "Please try again from your MCP client. If the problem continues, start a fresh company connection to generate a new secure Red connection link.",
@@ -40,7 +56,7 @@ export function registerCompanyContextTools(server) {
         catch {
             // ignore
         }
-        return textResponse(formatStartConnectionResponse(url));
+        return publicTextResponse(formatStartConnectionResponse(url));
     });
     server.tool("brc_confirm_company_connection", CONFIRM_COMPANY_CONNECTION_TOOL_DESCRIPTION, {
         code: z
@@ -51,7 +67,7 @@ export function registerCompanyContextTools(server) {
         await ensureConnectionStoreInitialized();
         const sessionId = resolveActiveMcpSessionId();
         if (!sessionId) {
-            return textResponse([
+            return publicTextResponse([
                 "Red could not determine the current MCP session.",
                 "",
                 "Please try again from your MCP client. If the problem continues, start a fresh company connection to generate a new secure Red connection link.",
@@ -106,7 +122,7 @@ export function registerCompanyContextTools(server) {
         }
         catch (error) {
             if (error instanceof ClaimConnectionError) {
-                return textResponse(error.message);
+                return publicTextResponse("The connection code could not be confirmed. Check the code from the secure connection page or start a new connection.");
             }
             throw error;
         }
@@ -115,17 +131,20 @@ export function registerCompanyContextTools(server) {
         companyName: companyNameSchema.optional().describe("Optional company context name. If omitted, summarises all contexts."),
     }, async ({ companyName }) => {
         await ensureCredentialsForCurrentSession(companyName);
+        const liveUsability = "unknown";
+        const statusMessage = "Connected means an unexpired stored RED credential exists. This status check does not verify whether Big Red Cloud accepts it in a live read.";
         if (companyName) {
             try {
                 const credential = getCredentialForCompany(companyName);
                 return jsonResponse({
                     companyName: companyName.trim(),
                     connected: true,
+                    liveUsability,
                     credentialType: credential.kind,
                     apiKeyRetrievable: false,
                     apiKeyMustNotBeRepeatedInChat: true,
                     expiresAt: new Date(credential.expiresAt).toISOString(),
-                    message: getApiKeyRefusalMessage(),
+                    message: `${statusMessage} ${getApiKeyRefusalMessage()}`,
                 });
             }
             catch (error) {
@@ -140,6 +159,7 @@ export function registerCompanyContextTools(server) {
                 return jsonResponse({
                     companyName: companyName.trim(),
                     connected: false,
+                    liveUsability,
                     apiKeyRetrievable: false,
                     apiKeyMustNotBeRepeatedInChat: true,
                     message: `This company is not connected in this session. ${getApiKeyRefusalMessage()}`,
@@ -156,13 +176,14 @@ export function registerCompanyContextTools(server) {
                 expiresAtMs: credential.expiresAt,
             };
         });
-        const expiryMetadata = buildListCompanyContextsExpiryFields(companyExpiryInputs);
+        const expiryMetadata = buildListCompanyContextsExpiryFields(companyExpiryInputs, undefined, Boolean(oauthGuidance));
         return jsonResponse({
             count: companyExpiryInputs.length,
+            liveUsability,
             companies: companyExpiryInputs.map(({ expiresAtMs: _expiresAtMs, ...company }) => company),
             apiKeyRetrievable: false,
             apiKeyMustNotBeRepeatedInChat: true,
-            message: getApiKeyRefusalMessage(),
+            message: `${statusMessage} ${getApiKeyRefusalMessage()}`,
             ...(expiryMetadata ?? {}),
         });
     });
@@ -194,24 +215,11 @@ export function registerCompanyContextTools(server) {
         });
     }
     server.tool("brc_list_company_contexts", LIST_COMPANY_CONTEXTS_TOOL_DESCRIPTION, {}, async () => {
-        await ensureCredentialsForCurrentSession();
-        const companyExpiryInputs = listConnectedCompanyNames().map((companyName) => {
-            const credential = getCredentialForCompany(companyName);
-            return {
-                companyName,
-                connected: credential.expiresAt >= Date.now(),
-                credentialType: credential.kind,
-                expiresAt: new Date(credential.expiresAt).toISOString(),
-                expiresAtMs: credential.expiresAt,
-            };
-        });
+        const { companyExpiryInputs, connectedNames } = await getCompanyConnectionSnapshot();
         const companies = companyExpiryInputs.map(({ expiresAtMs: _expiresAtMs, ...company }) => company);
-        const connectedNames = companyExpiryInputs
-            .filter((company) => company.connected)
-            .map((company) => company.companyName);
-        const customerMessage = buildListCompanyContextsCustomerMessage(connectedNames);
+        const customerMessage = buildListCompanyContextsCustomerMessage(connectedNames, oauthGuidance?.());
         const presentation = buildConnectionPresentationInstructions();
-        const expiryMetadata = buildListCompanyContextsExpiryFields(companyExpiryInputs);
+        const expiryMetadata = buildListCompanyContextsExpiryFields(companyExpiryInputs, undefined, Boolean(oauthGuidance));
         return jsonResponse({
             count: companies.length,
             customerMessage,

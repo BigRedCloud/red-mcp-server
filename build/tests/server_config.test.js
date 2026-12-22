@@ -7,6 +7,7 @@ function runConfigProbe(env) {
     const mod = await import("./build/config/server_config.js");
 
     const result = {
+      originalRequestAuthorization: mod.getOriginalRequestAuthorizationDiagnostics(),
       sessionTtlMinutes: mod.redServerConfig.sessionTtlMinutes,
       apiKeyTtlMinutes: mod.redServerConfig.apiKeyTtlMinutes,
       maxBatchItems: mod.getMaxBatchItems(),
@@ -150,4 +151,18 @@ test("connect URL diagnostics report host and source without secrets", () => {
     assert.equal(blob.includes("https://"), false);
     assert.match(blob, /brc-live-mcp-app-staging\.azurewebsites\.net/);
     assert.match(blob, /BRC_CONNECT_PUBLIC_BASE_URL/);
+});
+test("original-request authorization defaults compatible and explicitly selects strict at startup", () => {
+    const compatible = runConfigProbe({ BRC_ORIGINAL_REQUEST_AUTH_MODE: undefined }).originalRequestAuthorization;
+    assert.equal(compatible.mode, "compatible");
+    assert.equal(compatible.hostSignedMetadataRequired, false);
+    const strict = runConfigProbe({ BRC_ORIGINAL_REQUEST_AUTH_MODE: "strict", BRC_ORIGINAL_REQUEST_SIGNING_SECRET: undefined }).originalRequestAuthorization;
+    assert.equal(strict.mode, "strict");
+    assert.equal(strict.hostSignedMetadataRequired, true);
+    assert.equal(strict.hostSigningKeyConfigured, false);
+});
+test("invalid original-request authorization configuration rejects startup", () => {
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", 'await import("./build/config/server_config.js")'], { cwd: process.cwd(), env: { ...process.env, BRC_ORIGINAL_REQUEST_AUTH_MODE: "strcit" }, encoding: "utf8", windowsHide: true });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /BRC_ORIGINAL_REQUEST_AUTH_MODE must be compatible or strict/);
 });

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { salesInvoiceSalesRepFields, salesInvoiceSalesRepSchema } from "./sales_invoice_sales_rep.js";
 /**
  * Small currency rounding tolerance (1 cent) for reconciling line analysis
  * values, qty × unit price, and header totals on multi-line sales invoices.
@@ -47,15 +48,14 @@ export function formatZodIssueFieldPath(path) {
  * Matches the shape produced by buildSalesInvoicePayload (no top-level acEntries).
  */
 export const salesInvoiceAnalysisEntrySchema = z
-    .object({
+    .strictObject({
     // Optional — Swagger createSaleInvoiceWithGeneratingReference omits id on acEntries.
     id: z.number().optional(),
     accountCode: z.string().min(1),
     analysisCategoryId: z.number(),
     description: z.string().optional(),
     value: z.number(),
-})
-    .passthrough();
+});
 const productLineBaseFields = {
     id: z.number().optional(),
     amount: z.number(),
@@ -80,11 +80,10 @@ const productLineBaseFields = {
  * as "The connector's server isn't responding").
  */
 export const salesInvoiceProductLineInputSchema = z
-    .object({
+    .strictObject({
     ...productLineBaseFields,
     acEntries: z.preprocess((value) => (value === null ? undefined : value), z.array(salesInvoiceAnalysisEntrySchema).optional()),
-})
-    .passthrough();
+});
 /**
  * Strict productTrans line used for in-handler safeParse.
  * acEntries is required and must contain at least one nested analysis entry.
@@ -97,33 +96,30 @@ export const salesInvoiceProductLineInputSchema = z
  * negatives on normal sales invoices (those look like a shared credit-note model).
  */
 export const salesInvoiceProductLineSchema = z
-    .object({
+    .strictObject({
     ...productLineBaseFields,
     acEntries: z.array(salesInvoiceAnalysisEntrySchema).min(1),
-})
-    .passthrough();
+});
 const salesInvoiceHeaderFields = {
     customerId: z.number(),
     acCode: z.string().min(1),
     entryDate: z.string().min(1),
     procDate: z.string().min(1),
-    saleRepId: z.number(),
-    // Required here and by requireSalesRepInPayload / existing tests even though
-    // the Swagger createSaleInvoiceWithGeneratingReference example omits
-    // saleRepCode. Confirm with BRC whether the API accepts saleRepId alone
-    // before relaxing this — do not remove the runtime requirement yet.
-    saleRepCode: z.string().min(1),
+    ...salesInvoiceSalesRepFields,
     bookTranTypeId: z.number(),
     totalNet: z.number(),
     totalVAT: z.number(),
     total: z.number(),
     unpaid: z.number().optional(),
     note: z.string().optional(),
+    reference: z.string().optional(),
+    details: z.union([z.string(), z.array(z.string()), z.null()]).optional(),
+    ourReference: z.string().optional(),
+    yourReference: z.string().optional(),
     deliveryTo: z.union([z.string(), z.array(z.string())]).optional(),
     vatTypeId: z.number().optional(),
     // Optional: applySalesPriceBasisToRawPayload can add this before full validation.
     useTaxInclusiveUnitPrice: z.boolean().optional(),
-    customFields: z.array(z.unknown()).optional(),
     id: z.number().optional(),
     quoteId: z.number().optional(),
     netGoods: z.number().optional(),
@@ -139,18 +135,16 @@ const salesInvoiceHeaderFields = {
  * must equal total (see superRefine).
  */
 export const generatedReferenceSalesInvoicePayloadObjectSchema = z
-    .object({
+    .strictObject({
     ...salesInvoiceHeaderFields,
     productTrans: z.array(salesInvoiceProductLineInputSchema).optional(),
-})
-    .passthrough();
+});
 /** Strict object shape used by safeParse after price-basis normalisation. */
 const generatedReferenceSalesInvoicePayloadValidationObjectSchema = z
-    .object({
+    .looseObject({
     ...salesInvoiceHeaderFields,
     productTrans: z.array(salesInvoiceProductLineSchema).min(1),
-})
-    .passthrough();
+});
 function resolveLineTaxInclusive(line, headerTaxInclusive) {
     if (typeof line.useTaxInclusiveUnitPrice === "boolean") {
         return line.useTaxInclusiveUnitPrice;
@@ -173,6 +167,11 @@ function addIssue(ctx, path, message) {
  * Prefer safeParse so all issues can be returned together.
  */
 export const generatedReferenceSalesInvoicePayloadSchema = generatedReferenceSalesInvoicePayloadValidationObjectSchema.superRefine((payload, ctx) => {
+    const salesRep = salesInvoiceSalesRepSchema.safeParse(payload);
+    if (!salesRep.success) {
+        for (const issue of salesRep.error.issues)
+            ctx.addIssue({ code: "custom", path: issue.path, message: issue.message });
+    }
     const productTrans = payload.productTrans;
     if (!Array.isArray(productTrans) || productTrans.length === 0) {
         addIssue(ctx, ["productTrans"], "productTrans must contain at least one product line.");

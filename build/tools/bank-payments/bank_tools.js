@@ -1,5 +1,6 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 import { z } from "zod";
-import { brcJsonRequest, companyNameSchema, jsonResponse, textResponse, } from "../../shared.js";
+import { brcJsonRequest, companyNameSchema, jsonResponse, } from "../../shared.js";
 import { registerRawDeleteTool, registerRawUpdateTool, } from "../general/crud_tools.js";
 import { registerGetTool, registerListTool } from "../general/list_tools.js";
 import { buildBankAccountPayload, unwrapPayload } from "../general/payloads_tools.js";
@@ -72,7 +73,7 @@ export function registerBankTools(server) {
             ["lastChq", payload.lastChq],
         ].filter(([, value]) => value === undefined || value === "");
         if (missingRequiredFields.length > 0) {
-            return textResponse([
+            return publicTextResponse([
                 "I cannot create the bank account yet because some required details are missing.",
                 "",
                 "Missing details:",
@@ -88,7 +89,7 @@ export function registerBankTools(server) {
             ].join("\n"));
         }
         if (!confirmCreate) {
-            return textResponse([
+            return publicTextResponse([
                 "Bank account preview — not created yet",
                 "",
                 `Company: ${companyName}`,
@@ -103,13 +104,13 @@ export function registerBankTools(server) {
                 `Default bank account: ${payload.isDefaultBank ? "Yes" : "No"}`,
                 "",
                 payload.accountName ? `Account name: ${String(payload.accountName)}` : undefined,
-                payload.sortCode ? `Sort code: ${String(payload.sortCode)}` : undefined,
-                payload.accountNumber ? `Account number: ${String(payload.accountNumber)}` : undefined,
+                payload.sortCode ? "Sort code supplied" : undefined,
+                payload.accountNumber ? "Account number supplied" : undefined,
                 payload.internationalBankAccountNumber
-                    ? `IBAN: ${String(payload.internationalBankAccountNumber)}`
+                    ? "IBAN supplied"
                     : undefined,
                 payload.businessIdentifierCode
-                    ? `BIC: ${String(payload.businessIdentifierCode)}`
+                    ? "BIC supplied"
                     : undefined,
                 "",
                 "Please review this carefully.",

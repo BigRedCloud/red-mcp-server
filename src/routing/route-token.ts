@@ -1,3 +1,4 @@
+import { verifyOriginalRequest, isVerifiedOriginalRequest, ORIGINAL_REQUEST_REQUIRED_MESSAGE, type OriginalRequestExtra, type VerifiedOriginalRequest } from "./original-request.js";
 /**
  * Opaque short-lived route tokens issued by brc_route_request for action mode.
  *
@@ -39,6 +40,7 @@ import {
 import {
   peekInitiatingRequestForRoute,
   rememberInitiatingRequestForRoute,
+  getConfirmationForRoute,
   runWithInitiatingRequest,
 } from "../audit/initiating_request.js";
 
@@ -58,6 +60,9 @@ export type RouteTokenPayload = {
   workflow: string;
   allowedTools: string[];
   messageHash: string;
+  requestBinding?: string;
+  conversationBinding?: string;
+  companyName?: string;
   sessionId: string;
   /**
    * HMAC of the active connection id when the token was issued while connected.
@@ -86,6 +91,9 @@ export type RouteTokenValidationFail = {
     | "wrong_tool"
     | "wrong_workflow"
     | "wrong_message"
+    | "wrong_request"
+    | "wrong_company"
+    | "unverified_original_request"
     | "consumed"
     | "altered";
   /** Present when the signed payload was parsed before a later check failed. */
@@ -96,6 +104,14 @@ export type RouteTokenValidationResult =
   | RouteTokenValidationOk
   | RouteTokenValidationFail;
 
+const tokenCompanyBindings = new Map<string, { companyName: string; exp: number }>();
+const scopedPreviewPlans = new Map<string, { hash: string; exp: number }>();
+const scopedWriteTools = new Set(["brc_create_sales_entry", "brc_batch_sales_entries", "brc_create_customer", "brc_batch_customers", "brc_update_cash_receipt"]);
+function hashApprovedPlan(toolName: string, args: Record<string, unknown>): string {
+  const ignored = new Set(["routeToken", "connectionRef", "confirmWrite", "confirmCounterpartyExplicit", "detailedResponse"]);
+  const canonical = (value: any): any => Array.isArray(value) ? value.map(canonical) : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+  return hashRouteMessage(JSON.stringify([toolName, canonical(Object.fromEntries(Object.entries(args).filter(([key]) => !ignored.has(key))))]));
+}
 const consumedTokens = new Map<string, number>();
 let pinnedSigningSecret: {
   value: string;
@@ -210,6 +226,8 @@ export function resetRouteTokenStateForTests(options?: {
   signingSecret?: string | null;
 }): void {
   consumedTokens.clear();
+  scopedPreviewPlans.clear();
+  tokenCompanyBindings.clear();
   pinnedSigningSecret = null;
   loggedEphemeralHttpWarning = false;
   if (options && "signingSecret" in options) {
@@ -353,6 +371,8 @@ export function issueActionRouteToken(args: {
   workflow: string;
   allowedTools: readonly string[];
   message: string;
+  originalRequest?: VerifiedOriginalRequest;
+  companyName?: string;
   sessionId?: string | null;
   /** Active company connection id when known — hashed into connectionBinding. */
   connectionId?: string | null;
@@ -360,7 +380,10 @@ export function issueActionRouteToken(args: {
   ttlMs?: number;
 }): { routeToken: string; payload: RouteTokenPayload } {
   const now = args.now ?? Date.now();
-  const ttlMs = args.ttlMs ?? ROUTE_TOKEN_TTL_MS;
+  const original = args.originalRequest;
+  if (original && (!isVerifiedOriginalRequest(original) || original.message !== args.message || original.sessionId !== resolveRouteSessionId(args.sessionId))) throw new Error("Original user-request binding is invalid.");
+  const ttlMs = original ? Math.min(args.ttlMs ?? ROUTE_TOKEN_TTL_MS, original.expiresAt - now) : args.ttlMs ?? ROUTE_TOKEN_TTL_MS;
+  const companyName = original?.companyName ?? args.companyName;
   const sessionId = resolveRouteSessionId(args.sessionId);
   // Only bind when a real connection id is known — never the local-stdio fallback.
   const connectionId =
@@ -374,6 +397,8 @@ export function issueActionRouteToken(args: {
     workflow: args.workflow,
     allowedTools: [...args.allowedTools],
     messageHash: hashRouteMessage(args.message),
+    ...(companyName ? { companyName: companyName.trim().toLowerCase() } : {}),
+    ...(original ? { requestBinding: original.binding, conversationBinding: original.conversationBinding, companyName: original.companyName.trim().toLowerCase() } : {}),
     sessionId,
     iat: now,
     exp: now + ttlMs,
@@ -472,10 +497,13 @@ export type ValidateRouteTokenOptions = {
   /** When provided, must match the workflow embedded in the token. */
   workflow?: string;
   /**
-   * When provided, must hash to the token's messageHash. Transactional wrappers
-   * do not pass this — the hash is integrity-protected by the HMAC signature.
+   * When provided, must hash to the token's messageHash. Public transactional
+   * wrappers supply the exact original message from verified host metadata.
    */
   message?: string;
+  companyName?: string;
+  requestBinding?: string;
+  requireOriginalRequest?: boolean;
 };
 
 /**
@@ -546,6 +574,15 @@ export function validateRouteToken(
   ) {
     return { ok: false, reason: "wrong_session", payload };
   }
+
+  // A route token cannot follow a different resolved company
+  // connection just because the host retained the same MCP session ID.
+  if (payload.connectionBinding && options.connectionId &&
+      !connectionBindingsMatch(payload.connectionBinding, options.connectionId)) return { ok: false, reason: "wrong_session", payload };
+  if (options.requireOriginalRequest && (!payload.requestBinding || !options.requestBinding || !payload.companyName)) return { ok: false, reason: "unverified_original_request", payload };
+  if (options.requestBinding !== undefined && options.requestBinding !== payload.requestBinding) return { ok: false, reason: "wrong_request", payload };
+  if (payload.companyName && options.companyName !== undefined && payload.companyName !== options.companyName.trim().toLowerCase()) return { ok: false, reason: "wrong_company", payload };
+  if (options.requireOriginalRequest && !options.companyName?.trim()) return { ok: false, reason: "wrong_company", payload };
 
   if (options.workflow && payload.workflow !== options.workflow) {
     return { ok: false, reason: "wrong_workflow", payload };
@@ -694,12 +731,16 @@ export function appendRouteTokenDescription(description: string): string {
 export function wrapRouteTokenHandler<T extends Record<string, unknown>>(
   toolName: string,
   handler: (args: T) => Promise<unknown> | unknown,
-): (args: T) => Promise<unknown> | unknown {
+  options?: { requireOriginalRequest?: boolean | (() => boolean) },
+): (args: T, extra?: OriginalRequestExtra) => Promise<unknown> | unknown {
   if (!requiresRouteToken(toolName)) {
     return handler;
   }
 
-  return async (args: T) => {
+  return async (args: T, extra?: OriginalRequestExtra) => {
+    const requireOriginalRequest = typeof options?.requireOriginalRequest === "function" ? options.requireOriginalRequest() : options?.requireOriginalRequest === true;
+    const origin = verifyOriginalRequest(extra);
+    if (requireOriginalRequest && !origin) return jsonResponse({ error: "original_request_required", message: ORIGINAL_REQUEST_REQUIRED_MESSAGE });
     const sessionId =
       resolveActiveMcpSessionId() ?? getCurrentMcpSessionId() ?? null;
     // Connection must already be resolved by wrapHttpSessionAwareToolHandler
@@ -711,17 +752,49 @@ export function wrapRouteTokenHandler<T extends Record<string, unknown>>(
       toolName,
       sessionId,
       connectionId,
+      companyName: typeof args.companyName === "string" ? args.companyName : undefined,
+      ...(origin ? { message: origin.message, requestBinding: origin.binding } : {}),
+      requireOriginalRequest,
     });
 
     if (!validation.ok) {
       return buildRouteRequiredResponse();
     }
 
+    // A signed token never loses its provenance requirement when modes change.
+    if (validation.payload.requestBinding && !origin) return jsonResponse({ error: "original_request_required", message: ORIGINAL_REQUEST_REQUIRED_MESSAGE });
+    const selectedCompany = typeof args.companyName === "string" ? args.companyName.trim().toLowerCase() : "";
+    for (const [key, binding] of tokenCompanyBindings) if (binding.exp <= Date.now()) tokenCompanyBindings.delete(key);
+    if (selectedCompany) {
+      const binding = tokenCompanyBindings.get(validation.payload.jti);
+      if (binding && binding.companyName !== selectedCompany) {
+        if (isWriteActionConfirmed(args) && scopedPreviewPlans.has(validation.payload.jti)) {
+          markRouteTokenConsumed(validation.payload.jti, validation.payload.exp);
+          return jsonResponse({ error: "approved_plan_changed", message: "The company, items or fields changed after preview. Route again and show the revised plan for confirmation." });
+        }
+        return buildRouteRequiredResponse();
+      }
+      tokenCompanyBindings.set(validation.payload.jti, { companyName: selectedCompany, exp: validation.payload.exp });
+    }
+    const scoped = scopedWriteTools.has(toolName);
+    const confirmed = isWriteActionConfirmed(args);
+    const planHash = scoped ? hashApprovedPlan(toolName, args) : "";
+    for (const [key, plan] of scopedPreviewPlans) if (plan.exp <= Date.now()) scopedPreviewPlans.delete(key);
+    const previewPlan = scopedPreviewPlans.get(validation.payload.jti);
+    if (scoped && confirmed) {
+      // Atomic within this process, before any awaited accounting operation.
+      if (isRouteTokenConsumed(validation.payload.jti)) return buildRouteRequiredResponse();
+      if (previewPlan && previewPlan.hash !== planHash) {
+        markRouteTokenConsumed(validation.payload.jti, validation.payload.exp);
+        return jsonResponse({ error: "approved_plan_changed", message: "The company, items or fields changed after preview. Route again and show the revised plan for confirmation." });
+      }
+      markRouteTokenConsumed(validation.payload.jti, validation.payload.exp);
+    }
     const initiatingRequest = peekInitiatingRequestForRoute(
       validation.payload.jti
     );
     const result = initiatingRequest
-      ? await runWithInitiatingRequest(initiatingRequest, () => handler(args))
+      ? await runWithInitiatingRequest(initiatingRequest, () => handler(args), getConfirmationForRoute(validation.payload.jti))
       : await handler(args);
 
     const {
@@ -737,6 +810,7 @@ export function wrapRouteTokenHandler<T extends Record<string, unknown>>(
         sessionId,
       });
     } else if (resultIndicatesConfirmationRequired(result)) {
+      if (scoped) scopedPreviewPlans.set(validation.payload.jti, { hash: planHash, exp: validation.payload.exp });
       await markPendingActionPreviewed({
         connectionId,
         toolName,
