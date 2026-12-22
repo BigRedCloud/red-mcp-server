@@ -1,7 +1,9 @@
+import { activateFixtureCompanies } from "./tests/entra_fixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
+import { load } from "cheerio";
 import { COMPANY_MANAGEMENT_DESCRIPTION, COMPANY_MANAGEMENT_TOOL, getCompanyManagementLink, registerCopilotCompanyManagement } from "./copilot_company_management.js";
 import { COPILOT_INSTRUCTIONS, registerCopilotDiagnosticTools } from "./copilot_diagnostic.js";
 import { entraRequestOwner } from "./auth/entra_auth.js";
@@ -26,15 +28,15 @@ test("company management link is read-only, owner-scoped and free of credentials
   const store = getConnectionStore().entra;
   await store.createLink(owner);
   await store.createLink(other);
-  await store.saveCompanies(owner, [{ companyName: "Company B", apiKey: "management-secret", expiresAt: Date.now() + 60_000 }]);
-  await store.saveCompanies(other, [{ companyName: "Company Other", apiKey: "other-management-secret", expiresAt: Date.now() + 60_000 }]);
+  await activateFixtureCompanies(store, owner, [{ companyName: "Company B", apiKey: "management-secret", expiresAt: Date.now() + 60_000 }]);
+  await activateFixtureCompanies(store, other, [{ companyName: "Company Other", apiKey: "other-management-secret", expiresAt: Date.now() + 60_000 }]);
   assert.equal((await getCompanyManagementLink()).structuredContent?.status, "authentication_required");
   const result = await entraRequestOwner.run(owner, () => getCompanyManagementLink());
   const body = result.structuredContent as { status: string; managementUrl: string; connectedCompanies: string[]; message: string };
   assert.equal(body.status, "ok");
-  assert.equal(new URL(body.managementUrl).href, "https://red.example.test/manage-companies");
+  assert.equal(new URL(body.managementUrl).href, "https://red.example.test/manage-companies?signin=microsoft");
   assert.deepEqual(body.connectedCompanies, ["Company B"]);
-  assert.match(body.message, /Open the RED company management page/);
+  assert.match(body.message, /To disconnect companies, open the RED company management page and sign in with the same Microsoft account you use in Copilot/);
   assert.deepEqual(Object.keys(body).sort(), ["connectedCompanies", "managementUrl", "message", "status"]);
   const serialized = JSON.stringify(result);
   assert.equal(serialized.includes("management-secret"), false);
@@ -65,7 +67,7 @@ test("management tool descriptor routes connection intents and stays out of norm
   assert.ok(COPILOT_INSTRUCTIONS.length < 1000);
   const normal: string[] = [];
   registerAllTools({ registerTool(name: string) { normal.push(name); }, registerResource() {}, registerPrompt() {} } as any, { profile: "full" });
-  assert.equal(normal.length, 159);
+  assert.equal(normal.length, 157);
   assert.equal(normal.includes(COMPANY_MANAGEMENT_TOOL), false);
   const registered = new Map<string, unknown>();
   registerCopilotCompanyManagement({ registerTool(name: string, _config: unknown, handler: unknown) { registered.set(name, handler); } } as any);
@@ -83,7 +85,7 @@ test("management pages escape names and require a second POST to disconnect", ()
   assert.doesNotMatch(page, /name="confirm"/);
   assert.match(page, /action="\/manage-companies\/disconnect"/);
   assert.match(page, /action="\/manage-companies\/companies"/);
-  const confirm = renderManageConfirmPage({ csrfToken: "csrf", companyName: "<b>Company B</b>" });
+  const confirm = renderManageConfirmPage({ csrfToken: "csrf", companyName: "<b>Company B</b>", confirmation: "synthetic-confirmation" });
   assert.match(confirm, /Disconnect &lt;b&gt;Company B&lt;\/b&gt;\?/);
   assert.match(confirm, /name="confirm" value="yes"/);
   assert.match(confirm, /href="\/manage-companies"/);
@@ -91,6 +93,70 @@ test("management pages escape names and require a second POST to disconnect", ()
   const signIn = renderManageSignInPage();
   assert.match(signIn, /action="\/manage-companies\/start"/);
   assert.doesNotMatch(signIn, /name="request"|name="apiKey"|tenantId|objectId/);
+  const copilotSignIn = renderManageSignInPage({ microsoftOnly: true, emailMode: "sendgrid" });
+  assert.match(copilotSignIn, /same Microsoft account you use in Copilot/);
+  assert.match(copilotSignIn, /Sign in with Microsoft/);
+  assert.doesNotMatch(copilotSignIn, /id="tab-email"|<div role="tablist"|name="email"/);
   const empty = renderManagePage({ csrfToken: "csrf", companies: [] });
   assert.match(empty, /No Big Red Cloud companies are currently connected/);
+});
+
+test("OAuth consent distinguishes the requested write scope from enabled capabilities", () => {
+  const oauth = { csrfToken: "oauth", cancelToken: "cancel", clientHost: "assistant.example",
+    canWrite: true, writeSkills: false, emailSkills: false };
+  const options = { csrfToken: "manage", companies: ["Synthetic company"], oauth };
+  const readOnlyDeployment = renderManagePage(options);
+  assert.match(readOnlyDeployment, /requested the accounting write scope/);
+  assert.doesNotMatch(readOnlyDeployment, /Available accounting (changes|emails)/);
+  const writeOnly = renderManagePage({ ...options, oauth: { ...oauth, writeSkills: true } });
+  assert.match(writeOnly, /Available accounting changes/);
+  assert.doesNotMatch(writeOnly, /Available accounting emails/);
+  const readGrant = renderManagePage({ ...options, oauth: { ...oauth, canWrite: false, writeSkills: true, emailSkills: true } });
+  assert.doesNotMatch(readGrant, /requested the accounting write scope|Available accounting (changes|emails)/);
+});
+
+test("standalone and OAuth Disconnect buttons belong to their own credential-free POST forms", () => {
+  const oauth = { csrfToken: "oauth", cancelToken: "cancel", clientHost: "assistant.example",
+    canWrite: false, writeSkills: false, emailSkills: false };
+  for (const flow of [undefined, oauth]) {
+    const $ = load(renderManagePage({ csrfToken: "manage", companies: ["Synthetic A", "Synthetic B"], oauth: flow }));
+    const buttons = $("#connected-companies button");
+    assert.equal(buttons.length, 2);
+    buttons.each((index, element) => {
+      const button = $(element);
+      assert.equal(button.attr("type"), "submit");
+      assert.equal(button.attr("formaction"), undefined);
+      const form = button.closest("form");
+      assert.equal(form.attr("action"), "/manage-companies/disconnect");
+      assert.equal(form.attr("method"), "post");
+      assert.deepEqual(form.serializeArray(), [
+        { name: "csrfToken", value: "manage" },
+        { name: "companyName", value: index === 0 ? "Synthetic A" : "Synthetic B" },
+      ]);
+    });
+  }
+});
+
+test("standalone management presents a saved disconnection separately from the closed add form", () => {
+  const $ = load(renderManagePage({ csrfToken: "manage", companies: ["Synthetic A"],
+    notice: { disconnectedCompany: "<Synthetic B>" } }));
+  const saved = $(".company-change-saved[role=status]");
+  assert.match(saved.text(), /Disconnection saved/);
+  assert.match(saved.text(), /<Synthetic B> has been disconnected/);
+  assert.match(saved.text(), /No further authorization or submission is required/);
+  assert.equal(saved.find("form").length, 0);
+  assert.match($(".next-step").text(), /return to your AI assistant/);
+  const add = $("details.additional-companies");
+  assert.equal(add.attr("open"), undefined);
+  assert.equal(add.find("summary").text(), "Add or reconnect companies");
+  assert.match(add.text(), /explicitly authorize the updated company list/);
+  assert.equal(add.find("button[type=submit]").text(), "Connect additional companies");
+  assert.equal(add.find("input[name=warningAcknowledged][required]").length, 1);
+  assert.equal(add.find("#additional-company-error[role=alert][hidden]").length, 1);
+  assert.equal(add.find(".disconnect-form").length, 0);
+
+  const added = load(renderManagePage({ csrfToken: "manage", companies: ["Synthetic A"],
+    partial: { connected: ["Synthetic A"], failed: [] } }));
+  assert.match(added("section").first().text(), /explicitly authorize the updated company list/);
+  assert.doesNotMatch(added("details.additional-companies").text(), /explicitly authorize the updated company list/);
 });

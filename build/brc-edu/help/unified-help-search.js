@@ -1,3 +1,4 @@
+import { publicTextBlock } from "../../public_tool_content.js";
 import { createHash } from "node:crypto";
 import { normaliseHelpSearchText, tokenizeHelpSearchQuestion, } from "../freshdesk/freshdesk-help-search.js";
 import { getSyncedFreshdeskArticlePublicUrl, FRESHDESK_LINK_RESPONSE_GUIDANCE, isFreshdeskPublicArticleUrl, } from "../freshdesk/freshdesk-article-url.js";
@@ -548,6 +549,6 @@ export function unifiedFindHelpResourcesMcpContent(payload) {
             ].join("\n"),
         });
     }
-    return { content };
+    return { content: content.map((part, index) => index > 0 && part.type === "text" ? publicTextBlock(part.text) : part) };
 }
 export { fromCustomerDocsResource, fromFreshdeskResource, fromRecordedWebinarResource, fromUpcomingWebinarResource, };

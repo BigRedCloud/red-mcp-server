@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test, { after } from "node:test";
 process.env.RED_CONNECT_CONNECTION_STORE = "memory";
-import { resetCompanyCredentialValidator, resetValidationFetch, setCompanyCredentialValidator, setValidationFetch, } from "./credential_validation.js";
+import { resetCompanyCredentialValidator, resetValidationFetch, setCompanyCredentialValidator, setValidationFetch, COMPANY_FINANCIAL_YEAR_VALIDATION_PATH, } from "./credential_validation.js";
 import { validateAndPersistConnectedCompanies } from "./connection_persistence.js";
 import { buildConfirmConnectionCustomerMessage } from "./connection_presentation.js";
 import { claimConnectionCodeForSession, getConnectionStore, } from "./connection_store.js";
@@ -30,16 +30,16 @@ function uniqueId(prefix) {
     return `${prefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 function mockBrcValidationFetchForKeys(validKeys, invalidKeys) {
-    setValidationFetch(async (_input, init) => {
+    setValidationFetch(async (input, init) => {
         const authHeader = String(init?.headers?.Authorization ?? "");
         const isInvalid = Array.from(invalidKeys).some((key) => authHeader.includes(Buffer.from(`${key}:`, "utf8").toString("base64")));
         const isValid = Array.from(validKeys).some((key) => authHeader.includes(Buffer.from(`${key}:`, "utf8").toString("base64")));
         if (isInvalid || !isValid) {
             return new Response("Unauthorized", { status: 401 });
         }
-        return new Response(JSON.stringify({ Items: [], Count: 0 }), {
-            status: 200,
-        });
+        return Response.json(String(input).endsWith(COMPANY_FINANCIAL_YEAR_VALIDATION_PATH)
+            ? { yearStart: "2026-01-01", yearEnd: "2026-12-31" }
+            : { Items: [], Count: 0 });
     });
 }
 function mockValidator(outcomes) {
@@ -101,7 +101,7 @@ test("one invalid API key among multiple companies excludes only that company", 
     assert.equal(outcome.failedCompanies[0]?.companyName, "Company A");
     assert.equal(outcome.failedCompanies[0]?.connected, false);
     assert.equal(outcome.failedCompanies[0]?.reason, "invalid_or_expired_api_key");
-    assert.match(outcome.failedCompanies[0]?.message ?? "", /could not be validated/i);
+    assert.match(outcome.failedCompanies[0]?.message ?? "", /could not be verified/i);
 });
 test("claim returns connected and failed companies separately", async () => {
     resetCompanyCredentialValidator();

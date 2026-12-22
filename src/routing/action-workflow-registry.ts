@@ -11,6 +11,7 @@ import {
   isToolEnabled,
   type RedSkillGroup,
 } from "../config/server_config.js";
+import { maskAssignedFieldValues } from "./field-assignment-text.js";
 
 export type DeploymentPermissionFlag = "update" | "delete" | "batch" | "email";
 
@@ -66,7 +67,7 @@ function hasExplicitBatchIntent(text: string): boolean {
 
   // "create 2 …", "add 3 …", "prepare 2 …" (quantity ≥ 2 before the noun)
   if (
-    /\b(?:add|create|prepare|record|raise|post)\s+(?:[2-9]|\d{2,})\b/i.test(
+    /\b(?:add|create|prepare|record|raise|post)\s+(?:(?:the|a|an)\s+)?(?:[2-9]|\d{2,})\b/i.test(
       text,
     )
   ) {
@@ -86,7 +87,7 @@ function batchNounMatch(nouns: string, window = 60): RegExp {
       `\\b(?:${BATCH_VERBS})\\b.{0,${window}}\\b(?:${nouns})\\b`,
       `\\b(?:${nouns})\\b.{0,${window}}\\b(?:${BATCH_VERBS})\\b`,
       // "create 2 Cash Payments", "prepare 2 disposable Cash Payments"
-      `\\b(?:add|create|prepare|record|raise|post)\\s+(?:[2-9]|\\d{2,})\\b.{0,${window}}\\b(?:${nouns})\\b`,
+      `\\b(?:add|create|prepare|record|raise|post)\\s+(?:(?:the|a|an)\\s+)?(?:[2-9]|\\d{2,})\\b.{0,${window}}\\b(?:${nouns})\\b`,
       // "multiple Cash Payments"
       `\\bmultiple\\b.{0,${window}}\\b(?:${nouns})\\b`,
     ].join("|"),
@@ -168,7 +169,7 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
     description:
       "Create a sales rep. Ask for required details, then show a preview before posting.",
     allowedTools: ["brc_create_sales_rep"],
-    actionVerbs: ["add", "create", "new"],
+    actionVerbs: ["add", "create", "set up", "setup", "new", "raise", "prepare", "record"],
     businessNouns: ["sales rep", "sales representative"],
     permissionFlag: "update",
     match: verbNoun(CREATE_VERBS, "sales\\s+reps?|sales\\s+representatives?"),
@@ -192,7 +193,7 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
   {
     workflowId: "create_sales_invoice",
     description:
-      "Create a sales invoice. Confirm customer, lines, VAT and totals, then show a preview before posting.",
+      "Create a sales invoice. Sales Rep assignment is an optional invoice field, not a separate Sales Rep record write. Confirm customer, lines, VAT and totals, then show a preview before posting.",
     allowedTools: [
       "brc_create_sales_invoice",
       "brc_create_sales_invoice_gen_ref",
@@ -325,10 +326,10 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
     description:
       "Update a customer after confirming which record and fields to change, with preview before posting.",
     allowedTools: ["brc_update_customer"],
-    actionVerbs: ["update", "change", "edit", "amend"],
+    actionVerbs: ["update", "change", "edit", "amend", "set"],
     businessNouns: ["customer"],
     permissionFlag: "update",
-    match: verbNoun(UPDATE_VERBS, "customers?"),
+    match: verbNoun(`${UPDATE_VERBS}|set`, "customers?"),
   },
   {
     workflowId: "update_supplier",
@@ -354,8 +355,8 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
     workflowId: "update_sales_rep",
     description: "Update a sales rep after confirming the record and fields.",
     allowedTools: ["brc_update_sales_rep"],
-    actionVerbs: ["update", "change", "edit"],
-    businessNouns: ["sales rep"],
+    actionVerbs: ["update", "change", "edit", "amend", "modify", "correct"],
+    businessNouns: ["sales rep", "sales representative"],
     permissionFlag: "update",
     match: verbNoun(UPDATE_VERBS, "sales\\s+reps?|sales\\s+representatives?"),
   },
@@ -373,7 +374,7 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
   },
   {
     workflowId: "update_sales_invoice",
-    description: "Update a sales invoice after confirming the record.",
+    description: "Update a sales invoice after confirming the record. Sales Rep assignment changes the invoice, not the Sales Rep record.",
     allowedTools: ["brc_update_sales_invoice"],
     actionVerbs: ["update", "change", "edit"],
     businessNouns: ["sales invoice", "invoice"],
@@ -428,12 +429,12 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
   },
   {
     workflowId: "update_cash_receipt",
-    description: "Update a cash receipt after confirming the record.",
+    description: "Update a cash receipt after confirming the record. Resolve or ask for its ID before updating; never infer an ID from 'just created'.",
     allowedTools: ["brc_update_cash_receipt"],
     actionVerbs: ["update", "change", "edit"],
     businessNouns: ["cash receipt"],
     permissionFlag: "update",
-    match: verbNoun(UPDATE_VERBS, "cash\\s+receipts?"),
+    match: new RegExp(`${verbNoun(UPDATE_VERBS, "cash\\s+receipts?").source}|\\b(?:${UPDATE_VERBS})\\s+(?:only\\s+)?(?:the\\s+)?(?:note\\s+on\\s+(?:the\\s+)?)?receipt\\b(?=\\s*(?:$|[.!?]|\\d|you\\s+just\\s+created\\b))`, "i"),
   },
   {
     workflowId: "update_payment",
@@ -520,8 +521,8 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
     workflowId: "delete_sales_rep",
     description: "Delete a sales rep after identifying the record.",
     allowedTools: ["brc_delete_sales_rep"],
-    actionVerbs: ["delete", "remove"],
-    businessNouns: ["sales rep"],
+    actionVerbs: ["delete", "remove", "erase"],
+    businessNouns: ["sales rep", "sales representative"],
     permissionFlag: "delete",
     match: verbNoun(DELETE_VERBS, "sales\\s+reps?|sales\\s+representatives?"),
   },
@@ -542,10 +543,10 @@ export const ACTION_WORKFLOW_REGISTRY: readonly ActionWorkflowDefinition[] = [
     description:
       "Delete a sales invoice after identifying the record and obtaining explicit confirmation.",
     allowedTools: ["brc_delete_sales_invoice"],
-    actionVerbs: ["delete", "remove"],
+    actionVerbs: ["delete", "remove", "get rid of"],
     businessNouns: ["sales invoice", "invoice"],
     permissionFlag: "delete",
-    match: verbNoun(DELETE_VERBS, "(?:sales\\s+)?invoices?"),
+    match: verbNoun(`${DELETE_VERBS}|get\\s+rid\\s+of`, "(?:sales\\s+)?invoices?"),
   },
   {
     workflowId: "delete_sales_entry",
@@ -874,7 +875,7 @@ function detectPrimaryAction(
   index: number;
 } | null {
   const regex =
-    /\b(add|create|set\s+up|setup|new|raise|prepare|record|post|update|change|edit|amend|modify|correct|delete|remove|erase|batch|bulk|import|email|send|mail)\b/i;
+    /\b(add|create|set\s+up|setup|new|raise|prepare|record|post|update|change|edit|amend|modify|correct|delete|remove|erase|get\s+rid\s+of|batch|bulk|import|email|send|mail)\b/i;
 
   const match = regex.exec(text);
 
@@ -893,7 +894,7 @@ function detectPrimaryAction(
 
   if (/^(update|change|edit|amend|modify|correct)$/.test(verb)) {
     action = "update";
-  } else if (/^(delete|remove|erase)$/.test(verb)) {
+  } else if (/^(delete|remove|erase|get\s+rid\s+of)$/.test(verb)) {
     action = "delete";
   } else if (/^(batch|bulk|import)$/.test(verb)) {
     action = "batch";
@@ -930,16 +931,175 @@ function earliestBusinessNounIndex(
     : Number.MAX_SAFE_INTEGER;
 }
 
+function hasExplicitCustomerNameContext(text: string): boolean {
+  return /\b(?:add|create|set\s+up|setup)\s+(?:(?:a|an|the|new)\s+)*customer\s+(?:(?:called|named)\b|["“']|cash\s+receipts?\s+(?:ltd|limited|llc|inc|plc)\b|cash\s+receipts\b.{0,40}\bwith\s+code\b)/i.test(text);
+}
+
+export function isMixedCustomerCashReceiptRequest(text: string): boolean {
+  text = maskAssignedFieldValues(text);
+  if (!/\bcustomers?\b/i.test(text) || !/\bcash\s+receipts?\b/i.test(text)) return false;
+  // A conjunction inside a quoted customer name is not a second action.
+  const clauses = text.replace(/"(?:[^"]|"")*"|'(?:[^']|'')*'/g, '""')
+    .split(/\b(?:and(?:\s+then)?|then|also)\b|[;\n]/i);
+  const customerClauses: number[] = [];
+  const receiptClauses: number[] = [];
+  clauses.forEach((clause, index) => {
+    const namedCustomer = hasExplicitCustomerNameContext(clause);
+    if (namedCustomer || /\b(?:add|create|set\s+up|setup)\s+(?:(?:a|an|the|new|\d+)\s+)*customers?\b(?!\s+cash\s+receipts?\b)/i.test(clause) ||
+        /^\s*(?:(?:a|an|the|new|\d+)\s+)+customers?\b(?!\s+cash\s+receipts?\b)/i.test(clause)) {
+      customerClauses.push(index);
+    }
+    if (!namedCustomer && (verbNoun(`${CREATE_VERBS}|post`, "cash\\s+receipts?").test(clause) ||
+        /^\s*(?:(?:a|an|the|new)\s+)*(?:customer\s+)?cash\s+receipts?\b/i.test(clause))) {
+      receiptClauses.push(index);
+    }
+  });
+  return customerClauses.some((customer) => receiptClauses.some((receipt) => receipt !== customer));
+}
+
+function escapePattern(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Classification view only. Negated actions cannot reappear in legacy fallback. */
+function positiveActionText(text: string): string {
+  return text.replace(/\b(?:do\s+not|don't|don’t|never)\b[^.;\n]*/gi, " ");
+}
+
+/** Explicit transactional tools are matched independently of incidental nouns. */
+export function resolveExplicitToolIntent(text: string): {
+  mentioned: boolean;
+  conflict: boolean;
+  workflow?: ActionWorkflowDefinition;
+} {
+  text = maskAssignedFieldValues(text);
+  const mentions = ACTION_WORKFLOW_REGISTRY.filter((entry) => entry.allowedTools.some((tool) =>
+    new RegExp(`\\b${escapePattern(tool)}\\b`, "i").test(text)));
+  if (mentions.length === 0) return { mentioned: false, conflict: false };
+  if (mentions.length > 1) return { mentioned: true, conflict: true };
+  const workflow = mentions[0]!;
+  // Direct verb + business noun denotes another action, rather than contextual
+  // words such as "customer identity" or JSON fields such as customerId.
+  const prose = text.replace(/\bbrc_[a-z0-9_]+\b/gi, " ")
+    .replace(/"[^"]*"|'[^']*'/g, " ");
+  const positiveClauses = positiveActionText(prose);
+  const proseTarget = resolveProseTarget(positiveClauses);
+  const conflict = proseTarget.conflict ||
+    (proseTarget.workflow?.workflowId === "update_cash_receipt" && workflow.workflowId !== "update_cash_receipt") ||
+    (proseTarget.workflow && /^(?:create|update)_sales_invoice$/.test(proseTarget.workflow.workflowId) && workflow.workflowId !== proseTarget.workflow.workflowId) ||
+    isMixedCustomerCashReceiptRequest(positiveClauses) || ACTION_WORKFLOW_REGISTRY.some((entry) => entry.workflowId !== workflow.workflowId &&
+    entry.actionVerbs.some((verb) => entry.businessNouns.some((noun) => {
+      const pattern = `\\b${escapePattern(verb).replace(/ /g, "\\s+")}\\s+(?:(?:a|an|the|new)\\s+)*${escapePattern(noun).replace(/ /g, "\\s+")}s?\\b`;
+      return [...prose.matchAll(new RegExp(pattern, "gi"))].some((match) => {
+        if (/\b(?:do\s+not|don't|never)\s*$/i.test(prose.slice(0, match.index))) return false;
+        if (noun === "customer" && /^\s+cash\s+receipts?\b/i.test(prose.slice(match.index + match[0].length)) && !hasExplicitCustomerNameContext(prose)) return false;
+        return true;
+      });
+    })));
+  return { mentioned: true, conflict, ...(conflict ? {} : { workflow }) };
+}
+
+/** Grammatical action targets outrank incidental business nouns. */
+export function resolveProseTarget(text: string): { workflow?: ActionWorkflowDefinition; conflict: boolean } {
+  text = maskAssignedFieldValues(text);
+  // Normalize record-name spelling only for classification; never rewrite the
+  // original request used for authorization or token/message binding.
+  const prose = positiveActionText(text.replace(/\b(sales|cash)[-‐‑–](?=entr(?:y|ies)\b|receipts?\b)/gi, "$1 ")
+    .replace(/"[^"\n]*"|'[^'\n]*'/g, " "));
+  const receiptUpdate = [
+    /\b(?:set|setting)\s+(?:(?:the|existing)\s+)*(?:cash\s+)?receipt\s+(?:id\s*[:#]?\s*)?#?\s*[1-9][0-9]*\s+(?:note|reference|description|entryDate|procDate|date|total|amount|discount|unallocated|ledger|customerId|acCode|customer)\b/i,
+    /\b(?:update|updating|change|changing|edit|editing|modify|modifying|set|setting)\s+(?:(?:only|the|a|an)\s+)*(?:note|entryDate|procDate|date|total|discount|unallocated|ledger|customer|customerId|acCode|detailCollection)\s+(?:on|of|for)\s+(?:(?:the|an?|existing)\s+)*(?:cash\s+)?receipt\s+(?:id\s*[:#]?\s*)?#?\s*[1-9][0-9]*\b/i,
+    /\b(?:reallocating|reassigning|moving)\s+(?:(?:a|an|the|existing|cash)\s+)*receipts?\s+(?:ids?\s*[:#]?\s*)?#?\s*[1-9][0-9]*\b/i,
+    /\b(?:update|updating|modify|modifying|change|changing|edit|editing|amend|amending)\s+(?:(?:a|an|the|existing|only)\s+)*cash\s+receipts?\b/i,
+    /\b(?:update|updating|modify|modifying|change|changing|edit|editing|amend|amending)\s+(?:(?:a|an|the)\s+)*existing\s+receipts?\b/i,
+    /\b(?:reallocate|reassign)\s+(?:(?:a|an|the|existing|cash|[0-9]+)\s+)*receipts?\b/i,
+    /\b(?:cash\s+)?receipts?\s+(?:updates?|reallocation)\b/i,
+    /\breallocation\s+of\s+(?:(?:a|an|the|existing)\s+)*(?:cash\s+)?receipts?\b/i,
+    /\b(?:cash\s+)?receipts?\b[^.;\n]{0,80}\breallocated\b/i,
+    /\b(?:move|repost)\s+(?:(?:a|an|the)\s+)*(?:existing\s+(?:cash\s+)?receipts?|(?:cash\s+)?receipts?\s+[0-9]+)\b[^.;\n]{0,80}\bto\b[^.;\n]{0,40}\bcustomer\b/i,
+    /\b(?:change|changing)\s+(?:(?:a|the)\s+)?customer(?:\s+(?:account\s+)?code)?\s+(?:on|of|for)\s+(?:(?:a|an|the|existing)\s+)*(?:cash\s+)?receipts?\b/i,
+  ].some(pattern => pattern.test(prose)) ||
+    // An identified existing receipt plus mutation context targets UPDATE,
+    // including identity-safeguard tests. An ID alone never grants permission.
+    (/\b(?:cash\s+)?receipt\s+(?:id\s*[:#]?\s*)?#?\s*[1-9][0-9]*\b/i.test(prose) &&
+      (/\b(?:update|updating|modify|modifying|change|changing|edit|editing|amend|amending)\b/i.test(prose) ||
+       /\b(?:set|supply|assign)\b[^.;]{0,160}\b(?:customerId|acCode|customer\s+(?:identity|pair))\b/i.test(prose)));
+  const nounPattern = (noun: string) => escapePattern(noun).replace(/ /g, "\\s+").replace(/entry$/, "entr(?:y|ies)") + (noun.endsWith("entry") ? "" : "s?");
+  // Determiners/descriptive modifiers belong to the target record. Without
+  // these, "create a simple test sales invoice" falls through to noun-only
+  // inference, where a referenced Sales Rep can become a second create target.
+  // Apply the same grammar to all targets so actual separate writes remain
+  // visible rather than privileging an invoice over another requested action.
+  const targetModifiers = "(?:(?:a|an|the|this|that|these|those|new|existing|simple|test|sample|draft|single|one|batch|of|multiple|[0-9]+)\\s+)*";
+  const targets = ACTION_WORKFLOW_REGISTRY.filter(entry => entry.businessNouns.some(noun => {
+    const pattern = "\\b(?:" + entry.actionVerbs.map(verb => escapePattern(verb).replace(/ /g, "\\s+")).join("|") + ")\\s+" + targetModifiers + nounPattern(noun) + "\\b";
+    const match = new RegExp(pattern, "i").exec(prose);
+    if (!match) return false;
+    // Creating/preparing an update job is not creating a new receipt.
+    if (noun === "cash receipt" && /^(?:create|batch)_/.test(entry.workflowId) && /^\s+(?:updates?|reallocation)\b/i.test(prose.slice(match.index + match[0].length))) return false;
+    if (noun === "customer" && /^\s+(?:on|of|for)\s+(?:(?:a|an|the|existing)\s+)*(?:cash\s+)?receipts?\b/i.test(prose.slice(match.index + match[0].length))) return false;
+    // A customer field on an explicitly targeted receipt is not a second master-data action.
+    if (noun === "customer" && /^\s+(?:account\s+)?code\b/i.test(prose.slice(match.index + match[0].length)) && /\b(?:update|edit|amend|modify)\s+(?:(?:a|the)\s+)?cash\s+receipts?\b/i.test(prose)) return false;
+    return !(noun === "customer" && /\bcustomer\s+cash\s+receipts?\b/i.test(prose) && !hasExplicitCustomerNameContext(prose));
+  }));
+  // A standalone assignment to an explicit invoice is an invoice update. In
+  // a create/update request it is detail for that existing target. Nothing is
+  // masked: independently requested Sales Rep/master-data writes still join
+  // targets and trigger the normal family/action conflict checks below.
+  if (!targets.some(entry => /^(?:create|update)_sales_invoice$/.test(entry.workflowId)) &&
+      /\b(?:assign|use)\s+(?:the\s+)?sales\s+(?:rep|representative)\b[^.;\n]{1,60}?\b(?:to|on|for)\s+(?:(?:this|that|the|an?|existing)\s+)*(?:sales\s+)?invoice\b/i.test(prose)) {
+    targets.push(ACTION_WORKFLOW_REGISTRY.find(entry => entry.workflowId === "update_sales_invoice")!);
+  }
+  // Preview names the underlying operation; it is never posting confirmation.
+  // A bare preview of an identified/existing record must not imply creation.
+  if (/\bpreview\s+(?:creating\s+)?(?:(?:a|an|the|one|new)\s+)*sales\s+entr(?:y|ies)\b(?!\s+(?:(?:id\s*[:#]?\s*)?#?\s*[0-9]|with\s+id\s*[:#]?\s*#?\s*[0-9]|updates?\b))/i.test(prose) &&
+      !targets.some(entry => entry.workflowId === "create_sales_entry")) {
+    targets.push(ACTION_WORKFLOW_REGISTRY.find(entry => entry.workflowId === "create_sales_entry")!);
+  }
+  // Noun-action forms and reallocation verbs explicitly target existing records.
+  // Keep genuine create targets as well, so create + update asks for clarification.
+  if (receiptUpdate && !targets.some(entry => entry.workflowId === "update_cash_receipt")) {
+    targets.push(ACTION_WORKFLOW_REGISTRY.find(entry => entry.workflowId === "update_cash_receipt")!);
+  }
+  if (/\b(?:create|add|post|record|prepare)\s+(?:(?:a|an|the)\s+)?(?:new\s+(?:cash\s+)?|cash\s+)receipts?\b(?!\s+(?:updates?|reallocation)\b)/i.test(prose) &&
+      !targets.some(entry => entry.workflowId === "create_cash_receipt")) {
+    targets.push(ACTION_WORKFLOW_REGISTRY.find(entry => entry.workflowId === "create_cash_receipt")!);
+  }
+  const families = new Set(targets.map(entry => entry.businessNouns[0]));
+  const actions = new Set(targets.map(entry => entry.workflowId.split("_")[0]).map(action => action === "batch" ? "create" : action));
+  if (families.size > 1 || actions.size > 1) return { conflict: true };
+  if (targets.length) {
+    const batch = hasExplicitBatchIntent(prose);
+    const chosen = targets.find(e => batch ? e.workflowId.startsWith("batch_") : !e.workflowId.startsWith("batch_")) ?? targets[0]!;
+    const batchVersion = batch && /^(?:create|batch)_/.test(chosen.workflowId) && ACTION_WORKFLOW_REGISTRY.find(e => e.workflowId.startsWith("batch_") && e.businessNouns.some(n => chosen.businessNouns.includes(n)));
+    return { workflow: batchVersion || chosen, conflict: false };
+  }
+  const destination = ACTION_WORKFLOW_REGISTRY.filter(e => e.businessNouns.some(n => new RegExp("\\bas\\s+" + nounPattern(n) + "\\b", "i").test(prose)));
+  const candidates = destination.length ? destination : ACTION_WORKFLOW_REGISTRY.filter(e => e.businessNouns.some(n => n.includes(" ") && new RegExp("\\b" + nounPattern(n) + "\\b", "i").test(prose)));
+  const primary = detectPrimaryAction(prose);
+  const action = hasExplicitBatchIntent(prose) ? "batch" : primary?.action;
+  const matching = candidates.filter(e => e.workflowId.startsWith(action + "_"));
+  return { workflow: matching.length === 1 ? matching[0] : undefined, conflict: matching.length > 1 };
+}
+
 export function resolveWorkflowFromMessage(
   cleanedQuery: string,
 ): ActionWorkflowDefinition | null {
-  const text = cleanedQuery.trim();
+  const text = positiveActionText(maskAssignedFieldValues(cleanedQuery)).trim();
 
   if (!text) {
     return null;
   }
 
-  const matches = ACTION_WORKFLOW_REGISTRY.filter((entry) =>
+  const explicit = resolveExplicitToolIntent(text);
+  if (explicit.mentioned) return explicit.workflow ?? null;
+
+  if (isMixedCustomerCashReceiptRequest(text)) return null;
+  const target = resolveProseTarget(text);
+  if (target.conflict) return null;
+  if (target.workflow) return target.workflow;
+
+  let matches = ACTION_WORKFLOW_REGISTRY.filter((entry) =>
     entry.match.test(text),
   );
 
@@ -947,20 +1107,24 @@ export function resolveWorkflowFromMessage(
     return null;
   }
 
-  if (matches.length === 1) {
-    return matches[0];
-  }
+  // Separate customer-master and receipt actions need clarification, not a
+  // token for whichever noun happens to occur first. Explicit tools win above.
+  if (isMixedCustomerCashReceiptRequest(text)) return null;
 
-  // Explicit tool-name mention (e.g. "Use brc_batch_cash_payments") wins.
-  const toolMention = matches.find((entry) =>
-    entry.allowedTools.some((tool) =>
-      new RegExp(`\\b${tool.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(
-        text,
-      ),
-    ),
-  );
-  if (toolMention) {
-    return toolMention;
+  if (matches.length === 1) return matches[0];
+
+  const namedCustomer = matches.find((entry) => entry.workflowId === "create_customer");
+  if (namedCustomer && hasExplicitCustomerNameContext(text)) return namedCustomer;
+
+  // In "customer cash receipts", customer describes the transaction rather
+  // than a request to create/update customer master data. Explicit tools above
+  // retain precedence, and separate "customer and cash receipt" actions do not
+  // match this modifier rule.
+  if (/\bcustomers?(?:['’]s)?\s+cash\s+receipts?\b/i.test(text)) {
+    const withoutModifier = text.replace(/\bcustomers?(?:['’]s)?(?=\s+cash\s+receipts?\b)/gi, " ");
+    matches = matches.filter((entry) =>
+      !entry.businessNouns.includes("customer") || entry.match.test(withoutModifier),
+    );
   }
 
   // Explicit batch intent wins over an earlier create verb such as "prepare".

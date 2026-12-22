@@ -41,16 +41,16 @@ export function createEntraVerifier(config, fetcher = fetch) {
         })().finally(() => { refreshing = undefined; });
         return refreshing;
     };
-    return async (token, idToken) => {
+    return async (token, idToken, requiredScope = config.scope) => {
         try {
-            if (!token || token.length > 16_384 || !config.audiences.length)
+            if (!token || token.length > 16_384 || (!idToken && !config.audiences.length))
                 throw new EntraAuthError();
             const unverified = decodeJwt(token);
             const tid = unverified.tid;
             if (typeof tid !== "string" || !TENANT_GUID.test(tid))
                 throw new EntraAuthError();
             const tenantId = tid.toLowerCase();
-            if (tenantId === CONSUMER_TENANT)
+            if ((config.tenantId && tenantId !== config.tenantId) || tenantId === CONSUMER_TENANT)
                 throw new EntraAuthError();
             const header = decodeProtectedHeader(token);
             if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid)
@@ -90,7 +90,7 @@ export function createEntraVerifier(config, fetcher = fetch) {
                     throw new EntraAuthError();
             }
             else {
-                if (payload.idtyp === "app" || typeof payload.scp !== "string" || !payload.scp.split(" ").includes(config.scope))
+                if (payload.idtyp === "app" || typeof payload.scp !== "string" || (requiredScope !== null && !payload.scp.split(" ").includes(requiredScope)))
                     throw new EntraAuthError();
                 if (config.clients.length && (typeof payload.azp !== "string" || !config.clients.includes(payload.azp)))
                     throw new EntraAuthError();
@@ -112,6 +112,11 @@ export function verifyEntraToken(token, idToken) {
 export async function verifyEntraAuthorization(header) {
     if (typeof header !== "string" || !/^Bearer [^\s]+$/i.test(header))
         throw new EntraAuthError();
-    return verifyEntraToken(header.slice(7));
+    const token = header.slice(7);
+    const owner = await verifyEntraToken(token);
+    const clientId = decodeJwt(token).azp;
+    if (typeof clientId !== "string" || !entraConfig().clients.includes(clientId))
+        throw new EntraAuthError();
+    return { ...owner, clientId };
 }
 export const entraRequestOwner = new AsyncLocalStorage();

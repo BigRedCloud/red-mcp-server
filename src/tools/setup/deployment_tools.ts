@@ -1,10 +1,10 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../../server.js";
 import {
   brcFetch,
   companyNameSchema,
   jsonResponse,
-  textResponse,
   type JsonRecord,
 } from "../../shared.js";
 import {
@@ -13,6 +13,8 @@ import {
 } from "../../routing/transaction-document-kind.js";
 import {
   getCustomerDeploymentCapabilities,
+  getSalesEntryBatchDiagnostics,
+  getOriginalRequestAuthorizationDiagnostics,
   redServerConfig,
 } from "../../config/server_config.js";
 import { formatCredentialTtlForUser } from "../../auth/connection_presentation.js";
@@ -86,6 +88,7 @@ export function buildTransactionDateValidation(
 
 function deploymentPolicy() {
   return {
+    originalRequestAuthorization: getOriginalRequestAuthorizationDiagnostics(),
     mcpSession: {
       sessionStorage: "MCP server session memory",
       sessionTtlMinutes: redServerConfig.sessionTtlMinutes,
@@ -110,6 +113,7 @@ function deploymentPolicy() {
 
     limits: {
       maxBatchItems: redServerConfig.maxBatchItems,
+      salesEntryBatch: getSalesEntryBatchDiagnostics(),
       maxAuditEntries: redServerConfig.maxAuditEntries,
     },
 
@@ -123,6 +127,7 @@ function deploymentPolicy() {
       disabledSkillsHiddenFromMcpClients: true,
       cachedDisabledSkillRequestsRejected: true,
       environmentVariables: {
+        BRC_ORIGINAL_REQUEST_AUTH_MODE: redServerConfig.originalRequestAuthorizationMode,
         BRC_MCP_SESSION_TTL_MINUTES: redServerConfig.sessionTtlMinutes,
         BRC_API_KEY_TTL_MINUTES: redServerConfig.apiKeyTtlMinutes,
         BRC_RATE_LIMIT_REQUESTS_PER_MINUTE:
@@ -155,15 +160,7 @@ function deploymentPolicy() {
   };
 }
 
-type DeploymentPolicyRegistrationContext = {
-  profile: RedMcpToolProfile;
-  getRegisteredToolCount: () => number;
-};
-
-function customerDeploymentPolicyText(
-  profile: RedMcpToolProfile = "full",
-  registeredToolCount = 159,
-) {
+function customerDeploymentPolicyText(profile: RedMcpToolProfile = "full") {
   const capabilities = getCustomerDeploymentCapabilities();
 
   const availability = (enabled: boolean) =>
@@ -178,7 +175,7 @@ function customerDeploymentPolicyText(
 - Post and allocate operations: unavailable on this endpoint
 - Batch-write operations: unavailable on this endpoint
 - Email operations: unavailable on this endpoint
-- Route-request orchestration: unavailable on this endpoint`
+- Accounting tool selection: direct`
     : `- Read and connection operations: available
 - Create operations: ${availability(capabilities.canCreateOrUpdateRecords)}
 - Update operations: ${availability(capabilities.canCreateOrUpdateRecords)}
@@ -186,22 +183,16 @@ function customerDeploymentPolicyText(
 - Post and allocate operations: ${availability(capabilities.canCreateOrUpdateRecords)}
 - Batch-write operations: ${availability(capabilities.canBatchProcessRecords)}
 - Email operations: ${availability(capabilities.canSendEmails)}
-- Route-request orchestration: ${profile === "full" ? "available" : "unavailable on this endpoint"}`;
+- Accounting tool selection: direct`;
 
   if (profile === "copilot-read-only") {
-    return `Current endpoint profile: copilot-read-only
-Registered tools: ${registeredToolCount}
-
-Effective endpoint capabilities:
+    return `Effective endpoint capabilities:
 ${endpointCapabilities}
 
-Authentication and company-connection safeguards remain applicable. Connection credentials remain session-scoped and are not returned in responses. Audit requirements continue to apply. Confirmation, route-token, and batch-limit controls remain enforced wherever those operations exist, but mutation, email, batch-write, and route-request tools are not registered on this endpoint.`;
+Authentication and company-connection safeguards remain applicable. Connection credentials remain session-scoped and are not returned in responses. Audit requirements continue to apply. Preview, confirmation and batch-limit controls remain enforced wherever those operations exist, but mutation, email, and batch-write tools are not registered on this endpoint.`;
   }
 
-  return `Current endpoint profile: ${profile}
-Registered tools: ${registeredToolCount}
-
-Effective endpoint capabilities:
+  return `Effective endpoint capabilities:
 ${endpointCapabilities}
 
 Current deployment capabilities:
@@ -218,13 +209,12 @@ Current deployment capabilities:
 - Batch processing records: ${availability(capabilities.canBatchProcessRecords)}${
     capabilities.canBatchProcessRecords
       ? `
-- Maximum records per batch request: ${capabilities.maxBatchItems}`
+- Maximum records per batch request for general batch tools: ${capabilities.maxBatchItems}
+- Sales-entry request item limit when batchSize is omitted: ${capabilities.salesEntryBatch.requestItemLimitWhenBatchSizeOmitted}
+- Sales-entry hard maximum per request: 100 items
+- Requests are not automatically split; each submitted set requires its own preview/confirmation.`
       : ""
   }
-- Development / operator mode: ${
-    capabilities.devModeActive ? "enabled" : "not enabled"
-  }
-
 How Red should respond:
 - Use plain business language. Do not show MCP tool names, endpoint names, schemas, JSON payloads, scripts, terminal commands, local file paths, temporary files, or implementation details to customers.
 - Red may analyse data internally, but the customer-facing answer should explain the result, the period covered, the records used, important assumptions, uncertainty, and any checks still recommended.
@@ -259,7 +249,7 @@ Write-action safety:
 - Check transaction dates against the current financial year.
 - A date outside the current financial year is a warning, not by itself a reason to refuse the action.
 - Historical create, update, and delete support is endpoint-specific. After explicit user confirmation, use the appropriate Red tool and let the BRC API determine whether the operation is supported.
-- If BRC rejects a historical operation, report the actual API error. Do not invent a blanket rule that Red cannot work with previous financial years.
+- If BRC rejects a historical operation, report the customer-facing recovery message. Do not invent a blanket rule that Red cannot work with previous financial years.
 - Do not bypass disabled actions with direct API calls, scripts, or configuration changes.
 - Delete, update, batch, and email actions depend on the current deployment capabilities above.
 - If an action is unavailable, explain that plainly and offer a read-only review or instructions for completing it directly in Big Red Cloud.
@@ -590,10 +580,7 @@ export async function resolveBookTransactionType(
 
 export function registerDeploymentTools(
   server: ServerType,
-  context: DeploymentPolicyRegistrationContext = {
-    profile: "full",
-    getRegisteredToolCount: () => 159,
-  },
+  profile: RedMcpToolProfile = "full",
 ) {
   server.tool(
     "brc_get_deployment_policy",
@@ -608,11 +595,8 @@ export function registerDeploymentTools(
     ].join(" "),
     {},
     async () =>
-      textResponse(
-        customerDeploymentPolicyText(
-          context.profile,
-          context.getRegisteredToolCount(),
-        ),
+      publicTextResponse(
+        customerDeploymentPolicyText(profile),
       )
   );
 

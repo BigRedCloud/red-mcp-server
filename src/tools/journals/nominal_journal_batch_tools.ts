@@ -1,3 +1,4 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../../server.js";
 import {
@@ -5,7 +6,6 @@ import {
   brcJsonRequest,
   companyNameSchema,
   jsonResponse,
-  textResponse,
 } from "../../shared.js";
 
 const nominalJournalBatchIdSchema = z
@@ -24,7 +24,7 @@ const isoDateTimeSchema = z
   .min(1)
   .describe("Date/time string, for example 2024-01-15T00:00:00.");
 
-const accountTransactionCreateSchema = z.object({
+const accountTransactionCreateSchema = z.strictObject({
   acCode: z
     .string()
     .min(1)
@@ -194,12 +194,9 @@ function buildJournalSummary(args: {
     ...args.accountTransactions.map((line, index) =>
       [
         `${index + 1}. Account: ${line.acCode}`,
-        `   Description: ${line.description}`,
         `   Reference: ${line.reference}`,
         `   Debit: ${line.debit}`,
         `   Credit: ${line.credit}`,
-        line.firstDetail ? `   Detail 1: ${line.firstDetail}` : undefined,
-        line.secondDetail ? `   Detail 2: ${line.secondDetail}` : undefined,
       ]
         .filter(Boolean)
         .join("\n")
@@ -307,7 +304,7 @@ export function registerNominalJournalBatchTools(server: ServerType) {
       validateBalancedJournal(payload.accountTransactions);
 
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           buildJournalSummary({
             companyName,
             action: "create",
@@ -379,7 +376,7 @@ export function registerNominalJournalBatchTools(server: ServerType) {
       validateBalancedJournal(payload.accountTransactions);
 
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           buildJournalSummary({
             companyName,
             action: "update",
@@ -425,7 +422,7 @@ export function registerNominalJournalBatchTools(server: ServerType) {
     },
     async ({ companyName, id, timestamp, confirmWrite }) => {
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           [
             "Nominal Journal Batch delete preview — not deleted yet",
             "",

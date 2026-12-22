@@ -1,3 +1,4 @@
+import { fetchBrc } from "../brc_transport.js";
 import { entraRequestOwner } from "./entra_auth.js";
 import { assertApiKeyAllowed } from "../config/server_config.js";
 const BRC_API_BASE_URL = (process.env.BRC_API_BASE_URL ?? "https://app.bigredcloud.com/api").replace(/\/$/, "");
@@ -50,7 +51,10 @@ export function responseBodyIndicatesInvalidCredential(text) {
     }
     return /unauthori[sz]ed|invalid.*api.*key|expired.*key|access.*denied|forbidden|authentication.*failed|api key.*invalid|credential.*invalid/i.test(text);
 }
-export function evaluateBrcCredentialResponse(status, bodyText) {
+export function evaluateBrcCredentialResponse(status, bodyText, contentType, path) {
+    const unverified = { valid: false, reason: "validation_failed", message: "" };
+    if (status >= 300 && status < 400)
+        return unverified;
     if (status >= 200 && status < 300) {
         if (responseBodyIndicatesInvalidCredential(bodyText)) {
             return {
@@ -59,7 +63,15 @@ export function evaluateBrcCredentialResponse(status, bodyText) {
                 message: "",
             };
         }
-        return { valid: true };
+        const mediaType = contentType?.split(";", 1)[0]?.trim().toLowerCase();
+        if (mediaType !== "application/json" && !/^application\/[a-z0-9.+-]+\+json$/.test(mediaType ?? ""))
+            return unverified;
+        try {
+            return matchesValidationEndpoint(JSON.parse(bodyText), path) ? { valid: true } : unverified;
+        }
+        catch {
+            return unverified;
+        }
     }
     if (responseBodyIndicatesInvalidCredential(bodyText)) {
         return {
@@ -75,13 +87,30 @@ export function evaluateBrcCredentialResponse(status, bodyText) {
         message: "",
     };
 }
+function matchesValidationEndpoint(body, path) {
+    const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+    if (path === COMPANY_DATA_ACCESS_VALIDATION_PATH) {
+        const rows = Array.isArray(body) ? body : isRecord(body) && (body.Items ?? body.items ?? body.value ?? body.result);
+        return Array.isArray(rows) && rows.every(row => isRecord(row) &&
+            (typeof (row.id ?? row.Id) === "number" || typeof (row.code ?? row.Code) === "string"));
+    }
+    if (path !== COMPANY_FINANCIAL_YEAR_VALIDATION_PATH || !isRecord(body))
+        return false;
+    const fields = Object.fromEntries(Object.entries(body).map(([key, value]) => [key.toLowerCase(), value]));
+    const start = fields.yearstart ?? fields.startdate ?? fields.financialyearstartdate ?? fields.financialyearstart ?? fields.fromdate ?? fields.periodstart ?? fields.start;
+    const year = fields.startyear ?? fields.financialyearstartyear ?? fields.fyearstartyear ?? fields.year;
+    const month = fields.startmonth ?? fields.financialyearstartmonth ?? fields.fyearstartmonth ?? fields.firstmonth;
+    return (typeof start === "string" && /^\d{4}-\d{2}-\d{2}(?:$|T)/.test(start) && Number.isFinite(Date.parse(start))) ||
+        (typeof year === "number" && Number.isInteger(year) && year >= 1900 && year <= 9999 &&
+            typeof month === "number" && Number.isInteger(month) && month >= 1 && month <= 12);
+}
 export function buildFailedCompanyConnection(companyName, reason) {
     const trimmedName = companyName.trim();
     return {
         companyName: trimmedName,
         connected: false,
         reason,
-        message: `${trimmedName} was not connected because the credential could not be validated.`,
+        message: "The Big Red Cloud API key could not be verified.",
     };
 }
 let credentialValidator = validateCompanyApiKeyCredentialViaBrc;
@@ -105,12 +134,16 @@ async function validateApiKeyAgainstBrcPath(companyName, apiKey, path) {
     const trimmedName = companyName.trim();
     const safePath = path.startsWith("/") ? path : `/${path}`;
     try {
-        const response = await validationFetch(`${BRC_API_BASE_URL}${safePath}`, {
+        const response = await fetchBrc(`${BRC_API_BASE_URL}${safePath}`, {
             method: "GET",
             headers: buildBrcReadRequestHeaders(apiKey),
-        });
-        const bodyText = await response.text();
-        const evaluated = evaluateBrcCredentialResponse(response.status, bodyText);
+            redirect: "manual",
+        }, validationFetch);
+        const redirect = response.status >= 300 && response.status < 400;
+        if (redirect)
+            await response.body?.cancel();
+        const bodyText = redirect ? "" : await response.text();
+        const evaluated = evaluateBrcCredentialResponse(response.status, bodyText, response.headers.get("content-type"), safePath);
         if (evaluated.valid) {
             logCompanyCredentialValidation({
                 companyName: trimmedName,

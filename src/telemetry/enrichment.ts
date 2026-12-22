@@ -36,6 +36,14 @@ export class RedTelemetrySpanProcessor implements SpanProcessor {
       const dimensions = buildTelemetryCustomDimensions(context);
       const attrs = span.attributes as Record<string, string | number | boolean>;
 
+      // HTTP instrumentation can attach raw query strings or captured headers.
+      for (const key of Object.keys(attrs)) {
+        const value = attrs[key];
+        if (/^(url\.query|http[._](?:request|response)[._]header[._])/i.test(key)) delete attrs[key];
+        else if (typeof value === "string" && /^(url\.full|http\.url|http\.target)$/i.test(key)) {
+          attrs[key] = value.split(/[?#]/, 1)[0]!.replace(/(\/connect\/success\/).*/i, "$1[redacted]");
+        }
+      }
       for (const [key, value] of Object.entries(dimensions)) {
         attrs[key] = value;
       }

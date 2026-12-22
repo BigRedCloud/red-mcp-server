@@ -50,7 +50,7 @@ test("brc_open_edu_admin only returns the protected URL without secrets", async 
     assert.equal(text.includes(BRC_EDU_ADMIN_UPLOAD_SECRET_QUERY), false);
     assert.equal(text.includes("?secret="), false);
 });
-test("registerAllTools includes brc_open_edu_admin", () => {
+test("public registerAllTools excludes brc_open_edu_admin", () => {
     const server = createBrcMcpServer();
     const names = new Set();
     const originalRegisterTool = server.registerTool.bind(server);
@@ -59,5 +59,5 @@ test("registerAllTools includes brc_open_edu_admin", () => {
         return originalRegisterTool(toolName, ...args);
     };
     registerAllTools(server);
-    assert.equal(names.has("brc_open_edu_admin"), true);
+    assert.equal(names.has("brc_open_edu_admin"), false);
 });

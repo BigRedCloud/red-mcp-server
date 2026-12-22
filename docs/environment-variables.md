@@ -44,10 +44,10 @@ Examples are formats, not a production configuration export. Replace angle-brack
 
 | Variable | Purpose | Example / format | Required | Public or internal |
 | --- | --- | --- | --- | --- |
-| `RED_CONNECT_CONNECTION_STORE` | Connection backend selector: memory or cosmos; azure-table is a legacy alias for cosmos. | `<memory\|cosmos>` | Optional; memory is the fallback and is lost on restart. | Internal |
+| `RED_CONNECT_CONNECTION_STORE` | Connection backend selector: memory or cosmos; azure-table is a legacy alias for cosmos. Production, including `NODE_ENV=production`, requires `cosmos`. | `<memory\|cosmos>` | Required as `cosmos` in production; otherwise memory is the fallback and is lost on restart. | Internal |
 | `RED_CONNECT_HTTP_MODE` | HTTP-mode marker set by the hosted entry point; some readers test presence and others compare against true. | `<true\|false>` | Set automatically by hosted entry point; normally omit in stdio. | Internal |
 | `RED_CONNECT_CREDENTIAL_DEBUG` | Enables credential-resolution diagnostics in shared helpers; suppressed in verified Entra owner context. | `<true\|false>` | Optional. | Internal diagnostic control |
-| `RED_CONNECT_ENCRYPTION_KEY` | Secret encryption material for stored API keys, browser envelopes and continuations. Code can fall back to the Cosmos connection string. | `<encryption-key>` | Required encryption material for Entra flows/encrypted storage; dedicated key recommended. | Internal secret |
+| `RED_CONNECT_ENCRYPTION_KEY` | Secret encryption material for stored API keys, browser envelopes and continuations. Production requires 64 hexadecimal characters and cannot use a Cosmos connection string. Non-production code can fall back to the Cosmos connection string only when the dedicated key is absent. | `<64-hex-character-encryption-key>` | Required in production and whenever managed-identity Cosmos storage is used. | Internal secret |
 | `RED_ALLOW_RECENT_CONNECTION_FALLBACK` | No reader found in current application, Functions or script source. Do not assume this controls current client-claim inheritance. | `<true\|false>` | Depends on deployment configuration; no implemented control found. | Internal; unverified/unused |
 | `RED_RECENT_CONNECTION_FALLBACK_TTL_MS` | No reader found; current client-claim inheritance derives its window from BRC_MCP_SESSION_TTL_MINUTES. | `<milliseconds>` | Depends on deployment configuration; no implemented control found. | Internal; unverified/unused |
 
@@ -55,7 +55,7 @@ Examples are formats, not a production configuration export. Replace angle-brack
 
 | Variable | Purpose | Example / format | Required | Public or internal |
 | --- | --- | --- | --- | --- |
-| `RED_ENTRA_ALLOWED_CLIENTS` | Optional comma-separated allowed azp client IDs for delegated access tokens. | `<entra-client-id>[,<entra-client-id>...]` | Optional; empty list adds no client restriction. | Internal identifiers |
+| `RED_ENTRA_ALLOWED_CLIENTS` | Comma-separated allowed azp client IDs for Copilot delegated access tokens. | `<entra-client-id>[,<entra-client-id>...]` | Required for the Copilot route; an empty list fails closed. | Internal identifiers |
 | `RED_ENTRA_AUDIENCES` | Comma-separated exact accepted API audiences: client IDs and/or Application ID URIs. | `<entra-client-id>,<application-id-uri>` | Required for token verification; absent/empty fails closed. | Internal identifiers |
 | `RED_ENTRA_PUBLIC_BASE_URL` | HTTPS origin for browser sign-in and management links; no path, query, fragment or URL credentials. | `https://red.bigredcloud.com` | Required when browser connection/management flows are used. | Public URL |
 | `RED_ENTRA_REQUIRED_SCOPE` | Delegated scope required in access-token scp; a code default applies when unset. Match the API's exposed scope. | `<delegated-scope-name>` | Optional override; required scope must be present in access tokens. | Internal configuration |
@@ -68,9 +68,10 @@ Examples are formats, not a production configuration export. Replace angle-brack
 
 | Variable | Purpose | Example / format | Required | Public or internal |
 | --- | --- | --- | --- | --- |
-| `RED_CONNECT_COSMOS_CONNECTION_STRING` | Cosmos connection string for the selected persistent connection backend; also a legacy encryption-material fallback. | `<cosmos-connection-string>` | Required when the selected backend is cosmos. | Internal secret |
-| `RED_CONNECT_COSMOS_DATABASE` | Cosmos database name; code has a fallback name. | `<cosmos-database-name>` | Optional override for cosmos deployments. | Internal resource name |
-| `RED_CONNECT_COSMOS_CONTAINER` | Cosmos container name; code has a fallback name. | `<cosmos-container-name>` | Optional override for cosmos deployments. | Internal resource name |
+| `RED_CONNECT_COSMOS_ENDPOINT` | Cosmos account HTTPS endpoint used with managed identity. | `<cosmos-https-endpoint>` | Required in production and whenever managed-identity Cosmos storage is used. | Internal endpoint |
+| `RED_CONNECT_COSMOS_CONNECTION_STRING` | Non-production Cosmos connection string. Production rejects this setting. Non-production code can use it as encryption-material fallback only when `RED_CONNECT_ENCRYPTION_KEY` is absent. | `<cosmos-connection-string>` | Required only for non-production connection-string Cosmos storage. Forbidden in production. | Internal secret |
+| `RED_CONNECT_COSMOS_DATABASE` | Cosmos database name. Production requires an explicit name. Non-production connection-string storage has a code fallback. | `<cosmos-database-name>` | Required in production. | Internal resource name |
+| `RED_CONNECT_COSMOS_CONTAINER` | Cosmos container name. Production requires an explicit name. Non-production connection-string storage has a code fallback. | `<cosmos-container-name>` | Required in production. | Internal resource name |
 
 ### RED help / education resources
 
@@ -119,6 +120,24 @@ Examples are formats, not a production configuration export. Replace angle-brack
 | Variable | Purpose | Example / format | Required | Public or internal |
 | --- | --- | --- | --- | --- |
 | `WEBSITE_NODE_DEFAULT_VERSION` | Azure runtime configuration setting; not read directly by the application. Align runtime choice with the lockfile and hosting configuration. | `<node-runtime-version>` | Depends on deployment configuration. | Internal platform setting |
+
+### Hosted company authorization and email sign-in
+
+These settings appear in `.env.example` and are required for hosted `/mcp` company approval and optional email-code sign-in. The hosted Big Red Cloud service uses self-service company approval. Self-hosters choose the policy with `RED_COMPANY_APPROVAL_MODE`. See [verified company onboarding](red-verified-company-onboarding.md).
+
+| Variable | Purpose | Example / format | Required | Public or internal |
+| --- | --- | --- | --- | --- |
+| `RED_COMPANY_APPROVAL_SECRET` | HMAC secret for company approval proofs and audit owner pseudonyms. | `<64-hex-character-secret>` | Required for hosted company approval and audit records. | Internal secret |
+| `RED_VERIFIED_COMPANY_APPROVALS` | JSON array of manifest approvals used when `RED_COMPANY_APPROVAL_MODE` is `manifest`. | `[]` or `<approval-records-json>` | Required in `manifest` mode. Unused for approval in `self_service` mode. | Internal configuration |
+| `RED_COMPANY_APPROVAL_MODE` | Company approval policy. `manifest` requires a matching `RED_VERIFIED_COMPANY_APPROVALS` entry. `self_service` accepts a live-validated API key plus explicit browser approval. | `<manifest\|self_service>` | Optional; default is `manifest`. | Internal policy |
+| `SENDGRID_API_KEY` | SendGrid credential used to send one-time email sign-in codes. | `<sendgrid-api-key>` | Required with `RED_EMAIL_FROM` to enable email-code sign-in. | Internal secret |
+| `RED_EMAIL_FROM` | Sender address for email sign-in codes. Must be on a SendGrid-authenticated domain. | `<sender-email>` | Required with `SENDGRID_API_KEY` to enable email-code sign-in. | Internal configuration |
+| `SENDGRID_REGION` | SendGrid regional endpoint selector. `eu` sends through the EU API host. | `<eu>` | Optional. | Internal configuration |
+| `RED_EMAIL_FROM_NAME` | Display name for email sign-in messages. | `<sender-display-name>` | Optional; defaults to `RED by Big Red Cloud`. | Internal configuration |
+| `RED_VERIFIED_ONBOARDING_CODES` | Optional JSON array of operator-issued onboarding-code digests for self-hosted sign-in. An empty list disables this method. | `[]` or `<onboarding-code-records-json>` | Optional. | Internal secret material |
+| `RED_TRUST_PROXY_HOPS` | Number of trusted reverse-proxy hops. Set only for a verified, fixed proxy topology. | `<hop-count>` | Optional; default `0` disables proxy trust. | Internal configuration |
+| `RED_MCP_OAUTH_RESOURCE` | Hosted `/mcp` OAuth resource. Must be exactly `https://<host>/mcp`. | `https://<host>/mcp` | Required for hosted `/mcp`. Without it, `/mcp` returns 401. | Public URL |
+| `RED_ENABLE_CONNECTION_VERIFICATION` | Turns on the AI connection challenge when set to `true` and `RED_CONNECT_ENCRYPTION_KEY` is 64 hexadecimal characters. | `<true\|false>` | Optional. The challenge is off unless this is `true` with a valid encryption key. | Internal policy |
 
 ## Additional settings found in source and runtime examples
 
@@ -177,7 +196,8 @@ These settings extend the requested list. They are server/operator settings unle
 - `BRC_EDU_STORAGE_CONNECTION` has no implemented alias relationship. The knowledge-base storage reader prefers `BRC_EDU_KB_STORAGE_CONNECTION`, then its `_STRING` alias when the preferred name is absent, then shared upload storage. Do not assume similar names are interchangeable.
 - `RED_CONNECT_CREDENTIAL_DEBUG`, `RED_CONNECT_CREDENTIAL_VALIDATION_DEBUG` and `RED_CONNECT_SESSION_DEBUG` are three separate controls. Session and credential-validation diagnostics are off unless explicitly enabled; review all diagnostics and log access for production.
 - Entra access-token validation requires configured audiences and the required delegated scope. The optional caller allowlist is not a tenant allowlist. The application accepts verified organizational tenants and rejects personal Microsoft accounts. Azure staff-admin authentication policy is a separate boundary.
-- Entra browser flows require protected encryption material. The current code can derive it from the Cosmos connection string if a dedicated key is absent; review rotation and recovery privately. Do not publish either value.
+- Entra browser flows require protected encryption material. Production requires a 64-character hexadecimal `RED_CONNECT_ENCRYPTION_KEY` and rejects `RED_CONNECT_COSMOS_CONNECTION_STRING`. Non-production code can derive encryption material from the Cosmos connection string if a dedicated key is absent. Do not publish either value.
+- Production Cosmos storage requires `RED_CONNECT_CONNECTION_STORE=cosmos`, `RED_CONNECT_COSMOS_ENDPOINT`, managed identity, and explicit `RED_CONNECT_COSMOS_DATABASE` and `RED_CONNECT_COSMOS_CONTAINER` names. See `src/auth/connection_storage_config.ts`.
 - The action router permits an ephemeral signing key if its setting is absent. Hosted instances need shared, privately configured signing material for reliable route-token verification.
 - Feature controls apply to the central registry; the current federated Copilot facade has its own explicit read catalogue. A feature flag is not a substitute for authentication or authorization.
 - The webhook callback setting in the requested list has no code reader. Inspect private subscription/platform configuration before relying on it. Never publish a callback containing a secret query string.
@@ -187,12 +207,12 @@ These settings extend the requested list. They are server/operator settings unle
 These names are not general customer setup or server deployment requirements. They are used by optional export/sync scripts or local test helpers. Supply credentials privately and use isolated test data; never enable write/email/cleanup scripts against production as a documentation check.
 
 - Export scripts: `BRC_EXPORT_COMPANY`, `BRC_EXPORT_API_KEY`, `BRC_COMPANY_A_API_KEY`, `BRC_COMPANY_B_API_KEY`, `BRC_COMPANY_C_API_KEY`, `BRC_COMPANY_D_API_KEY`, and the dynamic pattern `BRC_<normalized-company-name>_API_KEY`. Credential formats are `<api-key>`; names use `<company-name>`.
-- Manual staging sync script: `BRC_EDU_STAGING_SYNC_SECRET` uses `<secret>` and is read from the operator's user environment; no staging host or local filesystem value belongs in public examples.
+- Manual help-resource sync script: `BRC_EDU_STAGING_SYNC_SECRET` uses `<secret>` and is read from the operator's user environment; no host or local filesystem value belongs in public examples.
 - Local Entra fixture preload: `RED_ENTRA_TEST_PRIVATE_JWK` uses `<test-only-private-jwk-json>`. It is test-only, never a production authentication setting.
 
 The safe local test bootstrap also sets `DOTENV_CONFIG_PATH` to a nonexistent fixture path, clears operator credentials and uses in-memory storage. This is a test-only control, not production setup.
 
-### Script and test names found during the source scan
+### Script and test names
 
 | Variable | Scope / format | Source |
 | --- | --- | --- |
@@ -233,7 +253,7 @@ The requested settings were checked against these readers:
 - **Big Red Cloud API:** [src/shared.ts](../src/shared.ts); [src/auth/credential_validation.ts](../src/auth/credential_validation.ts); [src/config/server_config.ts](../src/config/server_config.ts).
 - **Connection management:** [src/auth/connection_store.ts](../src/auth/connection_store.ts); [src/remote.ts](../src/remote.ts); [src/shared.ts](../src/shared.ts); [src/auth/credential_encryption.ts](../src/auth/credential_encryption.ts); [src/auth/credential_secret.ts](../src/auth/credential_secret.ts).
 - **Microsoft 365 / Entra authentication:** [src/auth/entra_auth.ts](../src/auth/entra_auth.ts); [src/auth/entra_browser.ts](../src/auth/entra_browser.ts); platform/unused settings have no application reader.
-- **Cosmos connection store:** [src/auth/connection_store.ts](../src/auth/connection_store.ts); [src/auth/credential_encryption.ts](../src/auth/credential_encryption.ts).
+- **Cosmos connection store:** [src/auth/connection_storage_config.ts](../src/auth/connection_storage_config.ts); [src/auth/connection_store.ts](../src/auth/connection_store.ts); [src/auth/credential_encryption.ts](../src/auth/credential_encryption.ts).
 - **RED help / education resources:** [src/edu/brc_edu_resources.ts](../src/edu/brc_edu_resources.ts); [src/brc-edu/customer-docs/customer-docs-index-store.ts](../src/brc-edu/customer-docs/customer-docs-index-store.ts); [src/edu/brc_edu_upload_store.ts](../src/edu/brc_edu_upload_store.ts); [src/edu/brc_edu_admin_auth.ts](../src/edu/brc_edu_admin_auth.ts); [src/brc-edu/freshdesk/freshdesk-public-image-token.ts](../src/brc-edu/freshdesk/freshdesk-public-image-token.ts); [src/brc-edu/freshdesk/freshdesk-kb-storage.ts](../src/brc-edu/freshdesk/freshdesk-kb-storage.ts); [src/edu/brc_edu_synced_store.ts](../src/edu/brc_edu_synced_store.ts).
 - **YouTube integration:** [src/brc-edu/youtube/youtube-client.ts](../src/brc-edu/youtube/youtube-client.ts); [src/brc-edu/youtube/youtube-catalog-store.ts](../src/brc-edu/youtube/youtube-catalog-store.ts); [functions/brc-edu-resource-processor/src/brcEduYouTubeSyncTimer.ts](../functions/brc-edu-resource-processor/src/brcEduYouTubeSyncTimer.ts); platform/unused settings have no application reader; [src/remote.ts](../src/remote.ts); [src/brc-edu/youtube/youtube-admin-http.ts](../src/brc-edu/youtube/youtube-admin-http.ts).
 - **Telemetry:** [src/telemetry.ts](../src/telemetry.ts).
@@ -242,7 +262,7 @@ The requested settings were checked against these readers:
 
 ## Requested-variable validation checklist
 
-This checklist records documentation coverage and the examples in this reference, not a comparison with a live production environment. **NO** means no literal deployment-specific value is included in the reviewed Markdown for that setting; **YES (public)** is limited to the intentionally public URLs below. Every name also appears in the tracked [developer guide configuration index](TOOLS.md#deployment-configuration-index). This new reference must be included in the eventual release commit; it has not been staged by this documentation task.
+This checklist records documentation coverage and the examples in this reference, not a comparison with a live production environment. **NO** means no literal deployment-specific value is included in this Markdown for that setting; **YES (public)** is limited to the intentionally public URLs below. Every name also appears in the tracked [developer guide configuration index](TOOLS.md#deployment-configuration-index).
 
 | Variable | Documented? | Literal production value present? | Placeholder / public value used | Location |
 | --- | --- | --- | --- | --- |
@@ -266,7 +286,7 @@ This checklist records documentation coverage and the examples in this reference
 | `RED_CONNECT_CONNECTION_STORE` | YES | NO | `<memory\|cosmos>` | [Connection management](#connection-management) |
 | `RED_CONNECT_HTTP_MODE` | YES | NO | `<true\|false>` | [Connection management](#connection-management) |
 | `RED_CONNECT_CREDENTIAL_DEBUG` | YES | NO | `<true\|false>` | [Connection management](#connection-management) |
-| `RED_CONNECT_ENCRYPTION_KEY` | YES | NO | `<encryption-key>` | [Connection management](#connection-management) |
+| `RED_CONNECT_ENCRYPTION_KEY` | YES | NO | `<64-hex-character-encryption-key>` | [Connection management](#connection-management) |
 | `RED_ALLOW_RECENT_CONNECTION_FALLBACK` | YES | NO | `<true\|false>` | [Connection management](#connection-management) |
 | `RED_RECENT_CONNECTION_FALLBACK_TTL_MS` | YES | NO | `<milliseconds>` | [Connection management](#connection-management) |
 | `RED_ENTRA_ALLOWED_CLIENTS` | YES | NO | `<entra-client-id>[,<entra-client-id>...]` | [Microsoft 365 / Entra authentication](#microsoft-365--entra-authentication) |
@@ -277,6 +297,7 @@ This checklist records documentation coverage and the examples in this reference
 | `RED_ENTRA_WEB_CLIENT_SECRET` | YES | NO | `<entra-client-secret>` | [Microsoft 365 / Entra authentication](#microsoft-365--entra-authentication) |
 | `MICROSOFT_PROVIDER_AUTHENTICATION_SECRET` | YES | NO | `<oauth-client-secret>` | [Microsoft 365 / Entra authentication](#microsoft-365--entra-authentication) |
 | `WEBSITE_AUTH_AAD_ALLOWED_TENANTS` | YES | NO | `<entra-tenant-id>[,<entra-tenant-id>...]` | [Microsoft 365 / Entra authentication](#microsoft-365--entra-authentication) |
+| `RED_CONNECT_COSMOS_ENDPOINT` | YES | NO | `<cosmos-https-endpoint>` | [Cosmos connection store](#cosmos-connection-store) |
 | `RED_CONNECT_COSMOS_CONNECTION_STRING` | YES | NO | `<cosmos-connection-string>` | [Cosmos connection store](#cosmos-connection-store) |
 | `RED_CONNECT_COSMOS_DATABASE` | YES | NO | `<cosmos-database-name>` | [Cosmos connection store](#cosmos-connection-store) |
 | `RED_CONNECT_COSMOS_CONTAINER` | YES | NO | `<cosmos-container-name>` | [Cosmos connection store](#cosmos-connection-store) |
@@ -309,6 +330,16 @@ This checklist records documentation coverage and the examples in this reference
 
 The current HTTP host trusts forwarded proxy metadata for HTTPS detection and client addresses. Run it behind a trusted ingress that replaces untrusted forwarded headers and blocks direct backend access. Staff administration relies on Azure Easy Auth validating and replacing identity headers before forwarding; client-supplied Easy Auth headers must never reach these routes as trusted identity. Copilot ownership independently verifies signed bearer tokens. These hosting controls require deployment verification; source tests cannot prove ingress policy.
 
-YouTube uses [WebSub](https://developers.google.com/youtube/v3/guides/push_notifications). For each enabled webhook entry point, privately configure `BRC_YOUTUBE_WEBHOOK_SECRET` and resubscribe with the same value as `hub.secret`. The server verifies the [standard `X-Hub-Signature`](https://www.w3.org/TR/websub/#authenticated-content-distribution) against exact request bytes. Unsigned/malformed/tampered POSTs are rejected before synchronization or privileged forwarding; no secret in the callback URL or proprietary header is needed. The timer remains a recovery path. Verify signed deliveries in an isolated slot before enabling the candidate. Synchronization updates help catalogues, not accounting records, but consumes quota and operator storage.
+YouTube uses [WebSub](https://developers.google.com/youtube/v3/guides/push_notifications). For each enabled webhook entry point, privately configure `BRC_YOUTUBE_WEBHOOK_SECRET` and resubscribe with the same value as `hub.secret`. The server verifies the [standard `X-Hub-Signature`](https://www.w3.org/TR/websub/#authenticated-content-distribution) against exact request bytes. Unsigned/malformed/tampered POSTs are rejected before synchronization or privileged forwarding; no secret in the callback URL or proprietary header is needed. The timer remains a recovery path. Verify signed deliveries on the deployment before enabling the webhook. Synchronization updates help catalogues, not accounting records, but consumes quota and operator storage.
 
-Azure consumes `MICROSOFT_PROVIDER_AUTHENTICATION_SECRET` and `WEBSITE_AUTH_AAD_ALLOWED_TENANTS` through [App Service authentication](https://learn.microsoft.com/en-us/azure/app-service/configure-authentication-provider-aad). `WEBSITE_NODE_DEFAULT_VERSION` is a platform runtime setting, principally relevant to Windows hosting; the current Linux pipeline selects Node 24 through its runtime stack. Do not remove platform settings merely because the application has no direct reader.
+Azure consumes `MICROSOFT_PROVIDER_AUTHENTICATION_SECRET` and `WEBSITE_AUTH_AAD_ALLOWED_TENANTS` through [App Service authentication](https://learn.microsoft.com/en-us/azure/app-service/configure-authentication-provider-aad). `WEBSITE_NODE_DEFAULT_VERSION` is a platform runtime setting, principally relevant to Windows hosting. Hosted Linux deployments should use Node 24. Do not remove platform settings merely because the application has no direct reader.
+
+### Sales-entry batch override
+
+BRC_SALES_ENTRY_BATCH_SIZE optionally sets the sales-entry handler maximum item count per submitted request (integer 1–100), not an automatic chunk size. If absent, an explicitly configured BRC_MAX_BATCH_ITEMS is used; fallback 20 applies only when both settings are unset. Thus BRC_MAX_BATCH_ITEMS=100 permits one 25-item submitted set when no sales-specific override or explicit batchSize is supplied. General batch tools use BRC_MAX_BATCH_ITEMS with their existing fallback of 5 and cap of 100. Each sales-entry call can provide batchSize within the hard ceiling of 100. RED never automatically splits requests. Preview normalization uses the fixed input-schema ceiling of 100; configured/requested count limits are checked by the handler before write submission. Invalid values are rejected.
+
+### Original user-message provenance
+
+`BRC_ORIGINAL_REQUEST_SIGNING_SECRET` is a secret shared only with an independently trusted host/gateway that captures actual user messages. At least 32 characters are required. When strict mode is explicitly selected, missing signing-key configuration fails closed for accounting action authorization; it does not disable read/help/connection tools. This is distinct from `BRC_ROUTE_TOKEN_SIGNING_SECRET`. See [original-request authorization](original-request-authorization.md) for the signed MCP metadata contract and client compatibility impact. Never make the signer or key available to the model.
+
+`BRC_ORIGINAL_REQUEST_AUTH_MODE` selects `compatible` (default when unset) or `strict`. Invalid values reject startup. Configure the mode in the server environment and restart; a client/tool argument cannot change it. Compatible mode preserves existing unsigned writes but cannot cryptographically prove user authorship because ordinary MCP lacks trusted user-event provenance. Strict mode requires valid host-signed original-message metadata and never falls back when that metadata or signing-key configuration is missing. Active mode appears in deployment/capability diagnostics.

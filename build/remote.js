@@ -1,33 +1,28 @@
 #!/usr/bin/env node
-import { registerNormalCompanyManagementRoutes, resolveNormalManagementContext, normalManagementView } from "./auth/normal_company_management.js";
+import { publicOAuthConfig, publicOAuthConfigProblem, registerPublicOAuthRoutes } from "./auth/public_mcp_oauth.js";
+import { createRedOAuthManagement, registerRedOAuthAuthorization } from "./auth/red_oauth_authorization.js";
 import { COPILOT_FEDERATED_TOOL_NAMES } from "./copilot_facade.js";
+import { getHostedBrcMcpServerInstructions } from "./config/mcp_config.js";
 import "dotenv/config";
+import { initializeBrcTransport } from "./brc_transport.js";
 import { registerEntraBrowserRoutes } from "./auth/entra_browser.js";
 import { entraRequestOwner, verifyEntraAuthorization } from "./auth/entra_auth.js";
 process.env.RED_CONNECT_HTTP_MODE = "true";
 import { randomUUID } from "node:crypto";
 import cors from "cors";
-import "./telemetry.js";
+import { shutdownCompanyAuditExport } from "./telemetry.js";
+import { mcpRejectionScope, recordMcpParserRejection, recordMcpRejection, recordMcpSdkRejection, setMcpRejectionLookup } from "./telemetry/mcp_rejected.js";
 import express from "express";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { COPILOT_INSTRUCTIONS, registerCopilotDiagnosticTools } from "./copilot_diagnostic.js";
 import { registerAllTools } from "./register_all_tools.js";
 import { createBrcMcpServer } from "./server.js";
-import { ensureMcpSessionReady, registerHttpSessionKeyStore, reloadSessionCredentialsFromConnectionStore, runWithSessionKeyStore, unregisterHttpSessionKeyStore, } from "./shared.js";
-import { buildMcpSessionDiagnostic, logHttpClientKeyResolved, logMcpSessionDiagnostic, prepareHttpToolSessionScope, resolveHttpClientKeyFromRequest, resolveMcpSessionIdFromRequest, runWithHttpToolSession, } from "./auth/mcp_http_session.js";
-import { buildTelemetryClientIdSetCookie, isValidTelemetryUuid, runWithRedTelemetryContext, } from "./telemetry.js";
-import { activatePreparedTelemetry, buildConnectTelemetryFlowDiagnostics, buildRequestTelemetryContext, extractConnectionRefFromMcpBody, logConnectTelemetryFlowDiagnostics, logTelemetryClientIdPathDiagnostics, prepareMcpTelemetryContext, resolveAndPersistConnectTelemetryClientId, resolveTelemetryClientIdFromRequest, } from "./telemetry/context.js";
-import { clearSessionPlatform, extractMcpInitializeClientInfo, getStoredSessionPlatform, logPlatformDetectionDiagnostics, resolveClientPlatform, storeSessionPlatform, toPlatformDetectionDiagnostics, } from "./telemetry/platform.js";
+import { resolveMcpSessionIdFromRequest } from "./auth/mcp_http_session.js";
+import { ownerKey } from "./auth/entra_store.js";
 import { OPENAI_APPS_CHALLENGE_PATH, sendOpenAiAppsChallenge, } from "./openai_apps_challenge.js";
-import { completeConnectionCode, getPendingConnection, issueConfirmationCodeForConnectToken, } from "./auth/connection_code.js";
-import { ensureConnectionStoreInitialized, getConnectionStore, getConnectionStoreTargetName, getDeploymentEnvironmentLabel, } from "./auth/connection_store.js";
-import { validateAndPersistConnectedCompanies } from "./auth/connection_persistence.js";
-import { applyConnectionSuccessPageHeaders, renderConnectPage, renderConnectionFailedPage, renderExpiredLinkPage, renderSuccessPage, } from "./auth/connection_page.js";
-import { createConnectionSuccessPage, getConnectionSuccessPage, } from "./auth/connection_success_session.js";
-import { redServerConfig, getApiKeyExpirationMs } from "./config/server_config.js";
-import multer from "multer";
-import { parseCompanyCsv } from "./auth/company_csv.js";
+import { checkSecurityStorageReadiness, initializeSecurityStorageForStartup, } from "./auth/connection_store.js";
+import { redServerConfig } from "./config/server_config.js";
 import { redAssetsDirectory, RED_FAVICON_PATH } from "./auth/red_assets.js";
 import { BRC_EDU_SYNC_SECRET_HEADER, handleBrcEduResourcesSyncRequest, } from "./edu/brc_edu_synced_store.js";
 import { invalidateEduResourcesCache } from "./edu/brc_edu_resources.js";
@@ -39,16 +34,6 @@ import { authorizeYouTubeServiceSyncSecret, handleYouTubeAdminListVideos, handle
 import { authorizeFreshdeskServiceSyncSecret, handleFreshdeskAdminListArticles, handleFreshdeskAdminManualSync, handleFreshdeskServiceSync, handleFreshdeskVisibilityUpdate, } from "./brc-edu/freshdesk/freshdesk-admin-http.js";
 import { handleContentOverview } from "./brc-edu/content/content-overview-http.js";
 import { CONTENT_OVERVIEW_API_PATH } from "./brc-edu/content/content-overview-service.js";
-function createMcpServer(profile) {
-    const server = createBrcMcpServer(profile === "copilot-sso" ? COPILOT_INSTRUCTIONS : undefined);
-    if (profile === "copilot-sso") {
-        registerCopilotDiagnosticTools(server, true);
-    }
-    else {
-        registerAllTools(server, { profile });
-    }
-    return server;
-}
 const sessions = new Map();
 function getSessionTtlMs() {
     return redServerConfig.sessionTtlMinutes * 60 * 1000;
@@ -59,55 +44,7 @@ function touchSession(session) {
 async function closeSession(sessionId, session) {
     await session.transport.close().catch(() => { });
     await session.server.close().catch(() => { });
-    unregisterHttpSessionKeyStore(sessionId);
-    clearSessionPlatform(sessionId);
     sessions.delete(sessionId);
-}
-function rememberSessionPlatform(session, sessionId, platform) {
-    if (!platform || platform === "unknown") {
-        return;
-    }
-    session.clientPlatform = platform;
-    storeSessionPlatform(sessionId, platform);
-}
-function restoreSessionPlatform(session, sessionId) {
-    if (session.clientPlatform && session.clientPlatform !== "unknown") {
-        storeSessionPlatform(sessionId, session.clientPlatform);
-        return session.clientPlatform;
-    }
-    const stored = getStoredSessionPlatform(sessionId);
-    if (stored) {
-        session.clientPlatform = stored;
-        return stored;
-    }
-    return undefined;
-}
-function trackHttpSession(sessionId, keyStore) {
-    registerHttpSessionKeyStore(sessionId, keyStore);
-}
-async function createResumedMcpSession(sessionId, profile) {
-    const keyStore = new Map();
-    const server = createMcpServer(profile);
-    const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => sessionId,
-    });
-    transport.onclose = () => {
-        unregisterHttpSessionKeyStore(sessionId);
-        // Keep stored platform so a later resume of the same MCP session id can
-        // restore it before telemetry context is built.
-        sessions.delete(sessionId);
-    };
-    await server.connect(transport);
-    const clientPlatform = getStoredSessionPlatform(sessionId);
-    return {
-        profile,
-        server,
-        transport,
-        keyStore,
-        createdAt: Date.now(),
-        lastSeenAt: Date.now(),
-        clientPlatform,
-    };
 }
 async function cleanupExpiredSessions() {
     const now = Date.now();
@@ -121,91 +58,48 @@ async function cleanupExpiredSessions() {
 setInterval(() => {
     cleanupExpiredSessions().catch(() => { });
 }, 60 * 1000).unref();
-async function handleMcpRequest(session, sessionId, req, res, body) {
-    if (session.profile === "copilot-sso") {
-        const requestBody = body;
-        if (requestBody?.method === "tools/call" && COPILOT_FEDERATED_TOOL_NAMES.has(requestBody.params?.name ?? "")) {
-            let owner;
-            try {
-                owner = await verifyEntraAuthorization(req.headers.authorization);
-            }
-            catch {
-                res.setHeader("WWW-Authenticate", 'Bearer error="invalid_token"');
-                res.status(401).json({ jsonrpc: "2.0", id: body?.id ?? null, error: { code: -32001, message: "Microsoft sign-in is required or the token is not valid." } });
-                return;
-            }
-            await entraRequestOwner.run(owner, () => session.transport.handleRequest(req, res, body));
-        }
-        else {
-            await session.transport.handleRequest(req, res, body);
-        }
+async function copilotIdentity(session, req) {
+    const owner = await verifyEntraAuthorization(req.headers.authorization);
+    const binding = JSON.stringify([ownerKey(owner), owner.clientId]);
+    if (session.identityBinding && session.identityBinding !== binding)
+        throw new Error("Session owner mismatch.");
+    session.identityBinding = binding;
+    return owner;
+}
+async function handleMcpRequest(session, req, res) {
+    const body = req.body;
+    const federated = body?.method === "tools/call" && COPILOT_FEDERATED_TOOL_NAMES.has(body.params?.name ?? "");
+    if (!federated && !(req.method === "GET" && session.identityBinding)) {
+        await session.transport.handleRequest(req, res, req.body);
         return;
     }
-    const normalizedSessionId = sessionId.trim();
-    const clientKeyResolution = resolveHttpClientKeyFromRequest(req);
-    const clientKey = clientKeyResolution.clientKey;
-    registerHttpSessionKeyStore(normalizedSessionId, session.keyStore);
-    const requestBody = body ?? req.body;
-    const connectionRef = extractConnectionRefFromMcpBody(requestBody);
-    const clientInfo = isInitializeRequest(requestBody)
-        ? extractMcpInitializeClientInfo(requestBody)
-        : undefined;
-    // Restore stored platform before telemetry context is created (rehydration).
-    const storedPlatform = restoreSessionPlatform(session, normalizedSessionId);
-    logHttpClientKeyResolved({
-        clientKey,
-        source: clientKeyResolution.source,
-        sessionId: normalizedSessionId,
-        platform: storedPlatform ?? undefined,
-    });
-    // Ordered: resolve connection → restore companies → load telemetry → count → context
-    const prepared = await prepareMcpTelemetryContext({
-        sessionId: normalizedSessionId,
-        keyStore: session.keyStore,
-        clientKey,
-        connectionRef,
-        headers: req.headers,
-        clientInfo,
-        storedPlatform,
-    });
-    rememberSessionPlatform(session, normalizedSessionId, prepared.platformDetection.platform);
-    const scope = await prepareHttpToolSessionScope(normalizedSessionId, session.keyStore, clientKeyResolution, connectionRef);
-    // Prefer the prepared connection id when scope resolution lagged behind rehydration.
-    if (!scope.connectionId && prepared.connectionId) {
-        scope.connectionId = prepared.connectionId;
+    let owner;
+    try {
+        owner = await copilotIdentity(session, req);
     }
-    return runWithRedTelemetryContext(prepared.context, () => {
-        activatePreparedTelemetry(prepared);
-        return runWithHttpToolSession(scope, async () => {
-            const companiesLoaded = Array.from(session.keyStore.values()).map((entry) => entry.companyName);
-            logMcpSessionDiagnostic(buildMcpSessionDiagnostic({
-                transportSessionId: normalizedSessionId,
-                extra: {
-                    requestInfo: {
-                        headers: req.headers,
-                    },
-                },
-                resolution: scope.resolution,
-                credentialCount: companiesLoaded.length,
-                companiesLoaded,
-            }));
-            if (body !== undefined) {
-                await session.transport.handleRequest(req, res, body);
-            }
-            else {
-                await session.transport.handleRequest(req, res);
-            }
-        });
-    });
+    catch {
+        res.setHeader("WWW-Authenticate", 'Bearer error="invalid_token"');
+        res.status(401).json({ jsonrpc: "2.0", id: body?.id ?? null,
+            error: { code: -32001, message: "Sign in with Microsoft from this Copilot session." } });
+        return;
+    }
+    await entraRequestOwner.run(owner, () => session.transport.handleRequest(req, res, req.body));
 }
 const app = createMcpExpressApp({ host: "0.0.0.0" });
-app.set("trust proxy", true);
-const upload = multer({
-    storage: multer.memoryStorage(),
-    limits: {
-        fileSize: 1024 * 1024, // 1 MB
-    },
+app.get("/readyz", async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+        await checkSecurityStorageReadiness();
+        res.status(200).json({ ready: true });
+    }
+    catch {
+        res.status(503).json({ ready: false });
+    }
 });
+// Set only for a known proxy topology that strips client-supplied forwarding headers.
+const trustedProxyHops = Number(process.env.RED_TRUST_PROXY_HOPS ?? 0);
+app.set("trust proxy", Number.isInteger(trustedProxyHops) && trustedProxyHops > 0 ? trustedProxyHops : false);
+app.use(mcpRejectionScope);
 function getBrcEduAdminUploadSecretFromQuery(req) {
     const secret = req.query[BRC_EDU_ADMIN_UPLOAD_SECRET_QUERY];
     if (Array.isArray(secret)) {
@@ -245,21 +139,19 @@ function sendBrcEduAdminAuthFailure(res, authResult, options = {}) {
 }
 const rateLimitBuckets = new Map();
 function getClientIp(req) {
-    const forwardedFor = req.headers["x-forwarded-for"];
-    if (typeof forwardedFor === "string" && forwardedFor.trim()) {
-        return forwardedFor.split(",")[0].trim();
-    }
     return req.ip || req.socket.remoteAddress || "unknown";
 }
 function rateLimitMiddleware(req, res, next) {
-    const limit = redServerConfig.rateLimitRequestsPerMinute;
+    const isConnectionFlow = /^\/(?:connect|manage-companies|oauth)(?:\/|$)/i.test(req.path);
+    const configuredLimit = redServerConfig.rateLimitRequestsPerMinute;
+    const limit = isConnectionFlow ? configuredLimit > 0 ? Math.min(configuredLimit, 60) : 60 : configuredLimit;
     if (!limit || limit <= 0) {
         next();
         return;
     }
     const now = Date.now();
     const windowMs = 60 * 1000;
-    const ip = getClientIp(req);
+    const ip = (isConnectionFlow ? "connection:" : "general:") + getClientIp(req);
     const current = rateLimitBuckets.get(ip);
     if (!current || now - current.windowStartedAt >= windowMs) {
         rateLimitBuckets.set(ip, {
@@ -306,341 +198,83 @@ app.use(express.json());
 // Body-parser errors can include submitted text. Never surface that text on
 // the SSO credential or MCP boundary; preserve existing routes' error handling.
 app.use((error, req, res, next) => {
-    if (req.path === "/connect/companies" || req.path === "/connect/companies/disconnect" || req.path === "/mcp/copilot" || req.path.startsWith("/connect/sso/") || req.path.startsWith("/manage-companies")) {
+    recordMcpParserRejection(error, req, res);
+    if (req.path.startsWith("/oauth/")) {
+        res.set("Cache-Control", "no-store").status(400).json({ error: "invalid_request" });
+        return;
+    }
+    if (req.path === "/mcp" || req.path === "/connect/companies" || req.path === "/connect/companies/disconnect" || req.path === "/mcp/copilot" || req.path.startsWith("/connect/sso/") || req.path.startsWith("/manage-companies")) {
         res.status(400).json({ error: "Invalid request body." });
         return;
     }
     next(error);
 });
 registerFreshdeskPublicImageRoute(app);
-registerEntraBrowserRoutes(app);
+const hostedOAuth = publicOAuthConfig();
+registerEntraBrowserRoutes(app, createRedOAuthManagement(hostedOAuth));
 function isInitializeRequest(body) {
     if (Array.isArray(body)) {
         return body.some((msg) => msg?.method === "initialize");
     }
     return body?.method === "initialize";
 }
-function toStringArray(value) {
-    if (Array.isArray(value)) {
-        return value.map((item) => String(item).trim()).filter(Boolean);
-    }
-    if (value === undefined || value === null || value === "") {
-        return [];
-    }
-    return [String(value).trim()];
-}
-registerNormalCompanyManagementRoutes(app, upload.single("companyFile"), toStringArray);
-app.post("/connect", upload.single("companyFile"), async (req, res) => {
-    await ensureConnectionStoreInitialized();
-    const code = String(req.body.code ?? "");
-    const pendingEarly = code ? await getPendingConnection(code) : null;
-    // Prefer connection-scoped seed so cookie-less Mistral POSTs do not mint a
-    // second fallback after GET already assigned one.
-    const resolvedClient = pendingEarly
-        ? await resolveAndPersistConnectTelemetryClientId({
-            connectionId: pendingEarly.connectionId,
-            headers: req.headers,
-            body: req.body,
-        })
-        : resolveTelemetryClientIdFromRequest(req);
-    const telemetryClientId = resolvedClient.clientId;
-    const secureCookie = req.secure || req.protocol === "https";
-    res.setHeader("Set-Cookie", buildTelemetryClientIdSetCookie(telemetryClientId, { secure: secureCookie }));
-    const lsFlag = String(req.body.telemetryClientIdLsPresent ?? "");
-    logConnectTelemetryFlowDiagnostics(buildConnectTelemetryFlowDiagnostics({
-        resolution: resolvedClient,
-        code,
-        req,
-        localStorageIdPresent: lsFlag === "1" || lsFlag === "true",
-    }));
-    let companies = [];
-    if (req.file?.buffer) {
-        companies = parseCompanyCsv(req.file.buffer);
-    }
-    else {
-        const companyNames = toStringArray(req.body.companyName);
-        const apiKeys = toStringArray(req.body.apiKey);
-        if (companyNames.length !== apiKeys.length) {
-            res.status(400).send("Each company name must have a matching API key.");
-            return;
-        }
-        companies = companyNames.map((companyName, index) => ({
-            companyName,
-            apiKey: apiKeys[index],
-        }));
-    }
-    if (!code || companies.length === 0) {
-        res
-            .status(400)
-            .send("Missing connection code or no valid companies were provided.");
-        return;
-    }
-    const pending = await completeConnectionCode(code);
-    if (!pending) {
-        res.status(400).send(renderExpiredLinkPage());
-        return;
-    }
-    const pathDiagnostics = {
-        cookieClientIdPresent: resolvedClient.cookieClientIdPresent,
-        localStorageClientIdSubmitted: resolvedClient.postClientIdPresent,
-        postClientIdPresent: resolvedClient.postClientIdPresent,
-        postClientIdValid: resolvedClient.postClientIdValid,
-        saveTelemetryClientIdPresent: Boolean(telemetryClientId),
-        persistedTelemetryClientIdPresent: false,
-        loadedTelemetryClientIdPresent: false,
-    };
-    try {
-        console.info("Red telemetry client id save:", JSON.stringify({
-            telemetryClientIdPresent: Boolean(telemetryClientId),
-            telemetryClientIdValid: isValidTelemetryUuid(telemetryClientId),
-            fallbackGenerated: resolvedClient.fallbackGenerated,
-            source: resolvedClient.source,
-            targetEnvironment: getDeploymentEnvironmentLabel(),
-            targetStoreName: getConnectionStoreTargetName(),
-        }));
-    }
-    catch {
-        // ignore
-    }
-    // Persist client id as soon as the pending code is claimed, before credential
-    // validation, so a later session-id write cannot be the first (partial) upsert.
-    try {
-        await getConnectionStore().saveConnectionTelemetry(pending.connectionId, {
-            telemetryClientId,
-        });
-        const persisted = await getConnectionStore().getConnectionTelemetry(pending.connectionId);
-        pathDiagnostics.persistedTelemetryClientIdPresent = Boolean(persisted?.telemetryClientId);
-        pathDiagnostics.loadedTelemetryClientIdPresent =
-            pathDiagnostics.persistedTelemetryClientIdPresent;
-    }
-    catch (error) {
-        console.error("Red telemetry: failed to store telemetry client id:", error instanceof Error ? error.message : error);
-    }
-    logTelemetryClientIdPathDiagnostics(pathDiagnostics);
-    const telemetryContext = buildRequestTelemetryContext({
-        req,
-        connectionId: pending.connectionId,
-        telemetryClientId,
-        connectedCompanyCount: companies.length,
-    });
-    return runWithRedTelemetryContext(telemetryContext, async () => {
-        try {
-            const outcome = await validateAndPersistConnectedCompanies({
-                connectionId: pending.connectionId,
-                companies,
-                expiresAt: Date.now() + getApiKeyExpirationMs(),
-            });
-            if (outcome.connectedCompanies.length === 0) {
-                const message = outcome.failedCompanies.length > 0
-                    ? outcome.failedCompanies.map((failure) => failure.message).join(" ")
-                    : "No companies could be connected because the submitted credentials could not be validated.";
-                res.status(400).send(renderConnectionFailedPage(message));
-                return;
-            }
-            for (const session of sessions.values()) {
-                const sessionId = session.transport.sessionId;
-                if (!sessionId)
-                    continue;
-                const boundConnectionId = await getConnectionStore().getConnectionIdForSession(sessionId);
-                if (boundConnectionId === pending.connectionId) {
-                    await reloadSessionCredentialsFromConnectionStore(sessionId, pending.connectionId);
-                }
-            }
-            const issued = await issueConfirmationCodeForConnectToken(code);
-            if (!issued) {
-                res
-                    .status(400)
-                    .send(renderConnectionFailedPage("Your companies were connected, but Red could not create a confirmation code. Return to chat and ask Red to start a fresh company connection."));
-                return;
-            }
-            const { path: successPath } = await createConnectionSuccessPage({
-                confirmationCode: issued.confirmationCode,
-                connectedNames: outcome.connectedCompanies,
-                failedCompanies: outcome.failedCompanies,
-            });
-            applyConnectionSuccessPageHeaders(res);
-            // PRG: opaque success id only — confirmation code stays server-side / page body.
-            res.redirect(303, successPath);
-        }
-        catch (error) {
-            const message = error instanceof Error ? error.message : "Unknown error";
-            res.status(400).send(renderConnectionFailedPage(message));
-        }
-    });
-});
-async function handleMcpPost(profile, req, res) {
-    if (profile !== "copilot-sso")
-        await ensureConnectionStoreInitialized();
+const retiredConnectionLink = (_req, res) => {
+    res.set("Cache-Control", "no-store").status(410).send("This connection link has expired. Start a new connection from your AI platform.");
+};
+app.post(["/connect", "/connect/companies", "/connect/companies/disconnect"], retiredConnectionLink);
+async function handleMcpPost(req, res) {
     const sessionId = resolveMcpSessionIdFromRequest(req);
-    if (sessionId && sessions.has(sessionId)) {
-        const session = sessions.get(sessionId);
-        if (session.profile !== profile) {
-            res.status(400).json({
-                jsonrpc: "2.0",
-                error: { code: -32000, message: "Bad Request: MCP session profile mismatch." },
-                id: null,
-            });
-            return;
-        }
+    const session = sessionId ? sessions.get(sessionId) : undefined;
+    setMcpRejectionLookup(session ? "matched" : sessionId ? "unknown" : "absent");
+    if (session) {
         touchSession(session);
-        await handleMcpRequest(session, sessionId, req, res, req.body);
-        return;
-    }
-    if (sessionId && !isInitializeRequest(req.body)) {
-        const resumed = await createResumedMcpSession(sessionId, profile);
-        sessions.set(sessionId, resumed);
-        trackHttpSession(sessionId, resumed.keyStore);
-        touchSession(resumed);
-        await handleMcpRequest(resumed, sessionId, req, res, req.body);
-        return;
-    }
-    if (!isInitializeRequest(req.body)) {
-        res.status(400).json({
-            jsonrpc: "2.0",
-            error: { code: -32000, message: "Bad Request: No valid session. Send an initialize request first." },
-            id: null,
-        });
-        return;
-    }
-    const initializeClientInfo = extractMcpInitializeClientInfo(req.body);
-    const initializePlatform = resolveClientPlatform({
-        clientInfo: initializeClientInfo,
-        headers: req.headers,
-    });
-    logPlatformDetectionDiagnostics(toPlatformDetectionDiagnostics(initializePlatform));
-    const keyStore = new Map();
-    const server = createMcpServer(profile);
-    const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: () => randomUUID(),
-    });
-    transport.onclose = () => {
-        const sid = transport.sessionId;
-        if (sid) {
-            unregisterHttpSessionKeyStore(sid);
-            // Keep stored platform for same-session resume / rehydration.
-            sessions.delete(sid);
-        }
-    };
-    await server.connect(transport);
-    const provisionalSession = {
-        profile,
-        server,
-        transport,
-        keyStore,
-        createdAt: Date.now(),
-        lastSeenAt: Date.now(),
-        clientPlatform: initializePlatform.platform !== "unknown"
-            ? initializePlatform.platform
-            : undefined,
-    };
-    const sidAfterInit = transport.sessionId;
-    if (sidAfterInit) {
-        sessions.set(sidAfterInit, provisionalSession);
-        trackHttpSession(sidAfterInit, keyStore);
-        rememberSessionPlatform(provisionalSession, sidAfterInit, initializePlatform.platform);
-        await handleMcpRequest(provisionalSession, sidAfterInit, req, res, req.body);
-        return;
-    }
-    await runWithSessionKeyStore(keyStore, async () => {
-        await transport.handleRequest(req, res, req.body);
-    });
-    const sid = transport.sessionId;
-    if (sid) {
-        sessions.set(sid, provisionalSession);
-        trackHttpSession(sid, keyStore);
-        rememberSessionPlatform(provisionalSession, sid, initializePlatform.platform);
-        if (profile !== "copilot-sso")
-            await ensureMcpSessionReady(sid, keyStore);
-    }
-}
-app.post("/mcp", (req, res) => handleMcpPost("full", req, res));
-app.post("/mcp/copilot", (req, res) => handleMcpPost("copilot-sso", req, res));
-app.get("/connect", async (req, res) => {
-    await ensureConnectionStoreInitialized();
-    const code = String(req.query.code ?? "");
-    const pending = await getPendingConnection(code);
-    if (!pending) {
-        res.status(400).send(renderExpiredLinkPage());
-        return;
-    }
-    // Persist on first GET so duplicate cookie-less opens (Mistral webview /
-    // link previews) reuse one canonical id instead of minting another fallback.
-    const resolvedClient = await resolveAndPersistConnectTelemetryClientId({
-        connectionId: pending.connectionId,
-        headers: req.headers,
-        body: undefined,
-    });
-    const clientId = resolvedClient.clientId;
-    const secureCookie = req.secure || req.protocol === "https";
-    res.setHeader("Set-Cookie", buildTelemetryClientIdSetCookie(clientId, { secure: secureCookie }));
-    logConnectTelemetryFlowDiagnostics(buildConnectTelemetryFlowDiagnostics({
-        resolution: resolvedClient,
-        code,
-        req,
-        localStorageIdPresent: false,
-    }));
-    const telemetryContext = buildRequestTelemetryContext({
-        req,
-        connectionId: pending.connectionId,
-        telemetryClientId: clientId,
-    });
-    const managementContext = await resolveNormalManagementContext("pending", code);
-    const management = managementContext ? await normalManagementView(req, res, managementContext) : undefined;
-    applyConnectionSuccessPageHeaders(res);
-    return runWithRedTelemetryContext(telemetryContext, () => {
-        res.send(renderConnectPage(code, { telemetryClientId: clientId, management }));
-    });
-});
-app.get("/connect/success/:successId", async (req, res) => {
-    await ensureConnectionStoreInitialized();
-    applyConnectionSuccessPageHeaders(res);
-    const successId = String(req.params.successId ?? "");
-    const successPage = await getConnectionSuccessPage(successId);
-    if (!successPage) {
-        res.status(400).send(renderExpiredLinkPage());
-        return;
-    }
-    const managementContext = await resolveNormalManagementContext("success", successId);
-    const management = managementContext ? await normalManagementView(req, res, managementContext) : undefined;
-    // Do not log confirmationCode — it must not appear in access/App Insights URLs.
-    res
-        .type("html")
-        .send(renderSuccessPage(management?.companies ?? successPage.connectedNames, successPage.confirmationCode, successPage.failedCompanies, management));
-});
-async function handleMcpGet(profile, req, res) {
-    if (profile !== "copilot-sso")
-        await ensureConnectionStoreInitialized();
-    const sessionId = resolveMcpSessionIdFromRequest(req);
-    if (sessionId && sessions.has(sessionId)) {
-        const session = sessions.get(sessionId);
-        if (session.profile !== profile) {
-            res.status(400).json({
-                jsonrpc: "2.0",
-                error: { code: -32000, message: "Bad Request: MCP session profile mismatch." },
-                id: null,
-            });
-            return;
-        }
-        touchSession(session);
-        await handleMcpRequest(session, sessionId, req, res);
+        await handleMcpRequest(session, req, res);
         return;
     }
     if (sessionId) {
-        const resumed = await createResumedMcpSession(sessionId, profile);
-        sessions.set(sessionId, resumed);
-        trackHttpSession(sessionId, resumed.keyStore);
-        touchSession(resumed);
-        await handleMcpRequest(resumed, sessionId, req, res);
+        res.sendStatus(404);
         return;
     }
-    res.status(400).json({
-        jsonrpc: "2.0",
-        error: { code: -32000, message: "Bad Request: No valid session for GET." },
-        id: null,
-    });
+    if (!isInitializeRequest(req.body)) {
+        recordMcpRejection(req, res, "red", "missing_session");
+        res.status(400).json({ jsonrpc: "2.0", id: null,
+            error: { code: -32000, message: "Bad Request: Send an initialize request first." } });
+        return;
+    }
+    const server = createBrcMcpServer(COPILOT_INSTRUCTIONS);
+    registerCopilotDiagnosticTools(server, true);
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: randomUUID });
+    transport.onerror = recordMcpSdkRejection;
+    transport.onclose = () => { if (transport.sessionId)
+        sessions.delete(transport.sessionId); };
+    await server.connect(transport);
+    await transport.handleRequest(req, res, req.body);
+    if (transport.sessionId)
+        sessions.set(transport.sessionId, { server, transport, lastSeenAt: Date.now() });
+    else
+        await server.close();
 }
-app.get("/mcp", (req, res) => handleMcpGet("full", req, res));
-app.get("/mcp/copilot", (req, res) => handleMcpGet("copilot-sso", req, res));
+const hostedOAuthProblem = publicOAuthConfigProblem();
+if (hostedOAuthProblem)
+    console.info(`RED public OAuth configuration is incomplete: ${hostedOAuthProblem}`);
+registerRedOAuthAuthorization(app, hostedOAuth);
+registerPublicOAuthRoutes(app, hostedOAuth, (oauth, writeTools) => {
+    const server = createBrcMcpServer(getHostedBrcMcpServerInstructions());
+    registerAllTools(server, { profile: "full", oauth, hosted: true, onWriteToolRegistered: name => writeTools.add(name) });
+    return server;
+}, getSessionTtlMs());
+app.post("/mcp/copilot", handleMcpPost);
+app.get(["/connect", "/connect/success/:successId"], retiredConnectionLink);
+app.get("/mcp/copilot", async (req, res) => {
+    const id = resolveMcpSessionIdFromRequest(req);
+    const session = sessions.get(id ?? "");
+    if (!session) {
+        res.sendStatus(id ? 404 : 400);
+        return;
+    }
+    touchSession(session);
+    await handleMcpRequest(session, req, res);
+});
 app.post("/internal/brc-edu/resources/sync", (req, res) => {
     const requestSecret = req.headers[BRC_EDU_SYNC_SECRET_HEADER];
     const normalizedSecret = Array.isArray(requestSecret) ? requestSecret[0] : requestSecret;
@@ -801,48 +435,39 @@ app.all("/internal/brc-edu/youtube/webhook", async (req, res) => {
     }
     res.status(handled.status).send(handled.body ?? "");
 });
-async function handleMcpDelete(profile, req, res) {
-    const sessionId = resolveMcpSessionIdFromRequest(req);
-    if (sessionId && sessions.has(sessionId)) {
-        const session = sessions.get(sessionId);
-        if (session.profile !== profile) {
-            res.status(404).json({
-                jsonrpc: "2.0",
-                error: { code: -32000, message: "Session not found." },
-                id: null,
-            });
-            return;
-        }
-        const { server, transport } = session;
-        await transport.close();
-        await server.close();
-        sessions.delete(sessionId);
-        res.status(200).json({ message: "Session terminated." });
+app.delete("/mcp/copilot", async (req, res) => {
+    const id = resolveMcpSessionIdFromRequest(req) ?? "";
+    const session = sessions.get(id);
+    if (!session) {
+        res.sendStatus(404);
         return;
     }
-    res.status(404).json({
-        jsonrpc: "2.0",
-        error: { code: -32000, message: "Session not found." },
-        id: null,
-    });
-}
-app.delete("/mcp", (req, res) => handleMcpDelete("full", req, res));
-app.delete("/mcp/copilot", (req, res) => handleMcpDelete("copilot-sso", req, res));
+    if (session.identityBinding) {
+        try {
+            await copilotIdentity(session, req);
+        }
+        catch {
+            res.sendStatus(401);
+            return;
+        }
+    }
+    await closeSession(id, session);
+    res.status(200).json({ message: "Session terminated." });
+});
 const PORT = parseInt(process.env.PORT || "3000", 10);
+await initializeBrcTransport();
+const storage = await initializeSecurityStorageForStartup();
+const storageDiagnostic = JSON.stringify({ event: "red_security_storage_startup", ...storage });
+if (storage.readiness !== "ready") {
+    console.error(storageDiagnostic);
+    throw new Error("RED security storage is unavailable.");
+}
+console.info(storageDiagnostic);
+console.log(`Red connection store: ${storage.backend === "memory" ? "memory" : "cosmos"}`);
 const httpServer = app.listen(PORT);
 httpServer.on("listening", () => {
     console.log(`BRC MCP server (Streamable HTTP) running at http://localhost:${PORT}/mcp`);
 });
-void (async () => {
-    try {
-        await ensureConnectionStoreInitialized();
-        const storeType = getConnectionStore().getStoreType();
-        console.log(`Red connection store: ${storeType}`);
-    }
-    catch (error) {
-        console.error("Red connection store failed to initialize:", error instanceof Error ? error.message : error);
-    }
-})();
 const shutdown = () => {
     console.log("\nShutting down...");
     for (const { server, transport } of sessions.values()) {
@@ -850,7 +475,9 @@ const shutdown = () => {
         server.close().catch(() => { });
     }
     sessions.clear();
-    httpServer.close(() => process.exit(0));
+    httpServer.close(() => {
+        void shutdownCompanyAuditExport().catch(() => { }).finally(() => process.exit(0));
+    });
 };
 process.on("SIGINT", shutdown);
 process.on("SIGTERM", shutdown);

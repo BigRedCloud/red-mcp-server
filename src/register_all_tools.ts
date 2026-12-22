@@ -1,8 +1,18 @@
+import { CONNECTION_WARNING } from "./auth/phishing_warning.js";
+import { oauthCompanyAccessGuidance } from "./auth/connection_wording.js";
+import { matchPlatformFromText } from "./telemetry/platform.js";
+import { publicTextResponse } from "./public_tool_content.js";
+import {
+  READ_SCOPE, WRITE_SCOPE, SIGN_IN_UNAVAILABLE, type PublicOAuthConfig, oauthScopes, companyManagementUrl,
+  oauthToolGate, publicOAuthRequest, redactOAuthResult, runWithOwnerCompanies, verifyBrcCompanyIds,
+} from "./auth/public_mcp_oauth.js";
+import { getPublicBaseUrl } from "./config/server_config.js";
+import { getCompanyApiContexts, normaliseCompanyName, textResponse } from "./shared.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getToolMetadata } from "./tool_annotations.js";
 import { registerAuditTools } from "./tools/audit_session_tools.js";
 import { registerCashPaymentTools } from "./tools/bank-payments/cash_payments_tools.js";
-import { registerCompanyContextTools } from "./tools/setup/company_context_tools.js";
+import { getCompanyConnectionSnapshot, registerCompanyContextTools } from "./tools/setup/company_context_tools.js";
 import { registerCompanySetupTools } from "./tools/setup/company_setup_tools.js";
 import { registerCustomerTools } from "./tools/customer_tools.js";
 import { registerDeploymentTools } from "./tools/setup/deployment_tools.js";
@@ -25,7 +35,6 @@ import { registerAccrualTools } from "./tools/accrual_tools.js";
 import { registerPrepaymentTools } from "./tools/prepayment_tools.js";
 import { registerHelpResourcesTools } from "./tools/edu/help_resources_tools.js";
 import { registerEduAdminTools } from "./tools/edu/edu_admin_tools.js";
-import { registerRouteRequestTools } from "./tools/routing/route_request_tools.js";
 import { wrapHttpSessionAwareToolHandler } from "./auth/mcp_http_session.js";
 import { connectionRefSchema } from "./auth/connection_ref.js";
 import { getToolSkillGroup, isToolEnabled } from "./config/server_config.js";
@@ -37,12 +46,12 @@ import {
   requiresWriteConfirmation,
   wrapWriteToolHandler,
 } from "./guards/write_confirmation.js";
-import {
-  appendRouteTokenDescription,
-  requiresRouteToken,
-  routeTokenSchema,
-  wrapRouteTokenHandler,
-} from "./routing/route-token.js";
+import { requiresRouteToken } from "./routing/route-token.js";
+import { createDirectWriteGuard, purchasePreviewIdPattern, purchasePreviewTools } from "./direct_write_guard.js";
+import { getPublicInputFields } from "./public_tool_inputs.js";
+import { publicToolHandler } from "./public_tool_boundary.js";
+import { helpTools } from "./public_response_projections.js";
+import { z } from "zod";
 import { toAnthropicCompliantToolDescription } from "./tool_description_policy.js";
 import { getPublicToolDescription } from "./tool_description_overrides.js";
 import {
@@ -67,7 +76,6 @@ export function withConnectionRefSchema(
 /** Tools that do not accept company credentials — connectionRef is optional but omitted from schema checks. */
 export const CONNECTION_REF_SCHEMA_EXEMPT_TOOLS = new Set([
   "brc_get_deployment_policy",
-  "brc_route_request",
   "brc_red_help",
   "brc_find_help_resources",
   "brc_get_help_resource_details",
@@ -76,8 +84,17 @@ export const CONNECTION_REF_SCHEMA_EXEMPT_TOOLS = new Set([
 
 type FilteredServerOptions = {
   profile?: RedMcpToolProfile;
-  onRegistered?: (toolName: string) => void;
+  oauth?: PublicOAuthConfig;
+  /** Hosted /mcp. Keeps anonymous tools available when OAuth settings are incomplete. */
+  hosted?: boolean;
+  onRegistered?: (toolName: string, requiresWriteScope: boolean) => void;
 };
+
+const hostedManagementUrl = (oauth?: PublicOAuthConfig) =>
+  oauth ? companyManagementUrl(oauth) : new URL("/manage-companies", new URL(getPublicBaseUrl()).origin).href;
+
+const hostedCompanyGuidance = (server: McpServer, oauth: PublicOAuthConfig) =>
+  oauthCompanyAccessGuidance(companyManagementUrl(oauth), matchPlatformFromText(server.server?.getClientVersion?.()?.name));
 
 export function createFilteredServer(
   server: McpServer,
@@ -95,136 +112,141 @@ export function createFilteredServer(
   };
 
 
+  const guardWrite = createDirectWriteGuard();
+  const internalTools = new Set([
+    "brc_route_request",
+    "brc_set_company_api_key",
+    "brc_get_connection_store_diagnostics",
+    "brc_get_dev_mode_details",
+    "brc_dev_diagnose_company_processing_settings",
+    "brc_open_edu_admin",
+  ]);
+
+  const hosted = Boolean(options.oauth) || options.hosted === true;
+  if (hosted) {
+    for (const name of ["brc_confirm_company_connection", "brc_clear_company_api_key", "brc_clear_all_company_api_keys"]) {
+      internalTools.add(name);
+    }
+
+    // Legacy resources and prompts describe the anonymous claim-code flow.
+    filteredServer.registerResource = (() => undefined) as unknown as McpServer["registerResource"];
+    filteredServer.registerPrompt = (() => undefined) as unknown as McpServer["registerPrompt"];
+  }
+
   filteredServer.tool = (toolName: string, ...args: any[]) => {
-    if (!isToolAllowedByProfile(toolName, profile)) {
-      return undefined as unknown;
+    if (internalTools.has(toolName) || !isToolAllowedByProfile(toolName, profile) || !isToolEnabled(toolName)) {
+      return undefined;
     }
 
-    if (!isToolEnabled(toolName)) {
-      console.warn(
-        `Red: skipping disabled ${getToolSkillGroup(toolName)} tool "${toolName}".`
-      );
-
-      return undefined as unknown;
-    }
-
-    const registerTool = (
-      config: Record<string, unknown>,
-      handler: (...handlerArgs: any[]) => any,
-    ) => {
-      const registration = originalRegisterTool(toolName, config, handler);
-      options.onRegistered?.(toolName);
-      return registration;
-    };
-
-    const { title, annotations } = getToolMetadata(toolName);
-
-
-    if (args.length < 3) {
-      const [description, handler] = args as [
-        string,
-        (toolArgs: Record<string, unknown>) => Promise<unknown> | unknown,
-      ];
-
-      return registerTool(
-        {
-          title,
-          description: toAnthropicCompliantToolDescription(
-            toolName,
-            getPublicToolDescription(toolName, description),
-          ),
-          annotations,
-        },
-        wrapHttpSessionAwareToolHandler(handler, { toolName })
-      );
-    }
-
-    const [description, schema, handler] = args as [
-      string,
-      Record<string, unknown>,
-      (toolArgs: Record<string, unknown>) => Promise<unknown> | unknown,
-    ];
-
-    const schemaWithConnectionRef = CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has(
-      toolName
-    )
-      ? schema
-      : withConnectionRefSchema(schema);
-
-    const needsRouteToken =
-      requiresRouteToken(toolName);
-    const schemaWithRouteToken = needsRouteToken
-      ? {
-          ...schemaWithConnectionRef,
-          routeToken: schema.routeToken ?? routeTokenSchema,
-        }
-      : schemaWithConnectionRef;
-
-    const publicDescription = getPublicToolDescription(toolName, description);
-    const descriptionWithRoute = needsRouteToken
-      ? appendRouteTokenDescription(publicDescription)
+    const [description, rawSchema, handler] = args.length < 3
+      ? [args[0], {}, args[1]]
+      : args;
+    const schema = { ...getPublicInputFields(toolName, rawSchema, hosted) };
+    if (hosted) delete schema.connectionRef;
+    const confirmation = requiresWriteConfirmation(toolName);
+    const needsIntent = requiresRouteToken(toolName);
+    const metadata = getToolMetadata(toolName);
+    const isOnboarding = hosted && toolName === "brc_start_company_connection";
+    const isManagementLink = hosted && toolName === "brc_manage_company_connections";
+    const anonymous = hosted && (helpTools.has(toolName) || isManagementLink || (isOnboarding && !options.oauth));
+    const { title } = metadata;
+    const annotations = isOnboarding ? { ...metadata.annotations, readOnlyHint: true } : metadata.annotations;
+    const scope = annotations.readOnlyHint ? READ_SCOPE : WRITE_SCOPE;
+    const publicDescription = isOnboarding
+      ? "Starts first-time RED setup for linking Big Red Cloud companies. Requests read-only authorisation if needed and lists companies authorised for this AI session."
+      : hosted && toolName === "brc_list_company_contexts"
+        ? "Lists which Big Red Cloud companies are currently connected and authorised for this AI session, with connection status, expiry and guidance on reconnecting RED. Companies outside the current grant are not listed. Read-only."
+        : hosted && toolName.startsWith("brc_send_") ? description : getPublicToolDescription(toolName, description);
+    const documentedDescription = annotations.readOnlyHint && !/\bread-only\b/i.test(publicDescription)
+      ? `${publicDescription} Read-only.`
       : publicDescription;
-
-    if (!requiresWriteConfirmation(toolName)) {
-      const guardedHandler = needsRouteToken
-        ? wrapRouteTokenHandler(toolName, handler)
-        : handler;
-
-      return registerTool(
-        {
-          title,
-          description: toAnthropicCompliantToolDescription(
-            toolName,
-            descriptionWithRoute,
-          ),
-          inputSchema: schemaWithRouteToken,
-          annotations,
-        },
-        wrapHttpSessionAwareToolHandler(guardedHandler, { toolName })
-      );
-    }
-
-    const wrappedSchema = {
-      ...schemaWithRouteToken,
-      confirmWrite: schema.confirmWrite ?? confirmWriteSchema,
-      ...(requiresCounterpartyConfirmation(toolName)
-        ? {
-            confirmCounterpartyExplicit:
-              schema.confirmCounterpartyExplicit ?? confirmCounterpartyExplicitSchema,
-          }
+    const inputSchema = z.strictObject({
+      ...((hosted || CONNECTION_REF_SCHEMA_EXEMPT_TOOLS.has(toolName)) ? schema : withConnectionRefSchema(schema)),
+      ...(purchasePreviewTools.has(toolName) ? {
+        previewId: z.string().regex(purchasePreviewIdPattern).optional()
+          .describe("The preview ID returned for these exact purchase fields. Required when confirming or cancelling that preview."),
+        cancelPreview: z.boolean().optional()
+          .describe("Cancels the matching purchase preview when true and confirmWrite is false or omitted. Requires the preview ID and the original purchase fields."),
+      } : {}),
+      ...(confirmation ? { confirmWrite: schema.confirmWrite ?? confirmWriteSchema } : {}),
+      ...(confirmation && requiresCounterpartyConfirmation(toolName)
+        ? { confirmCounterpartyExplicit: schema.confirmCounterpartyExplicit ?? confirmCounterpartyExplicitSchema }
         : {}),
-    };
-
-    // Order (outer → inner): HTTP session / connectionRef → routeToken guard →
-    // write confirmation. Route token fails before any company lookup or write.
-    const writeWrappedHandler = wrapWriteToolHandler(toolName, handler);
-    const routeWrappedHandler = needsRouteToken
-      ? wrapRouteTokenHandler(toolName, writeWrappedHandler)
-      : writeWrappedHandler;
-    const httpAwareHandler = wrapHttpSessionAwareToolHandler(routeWrappedHandler, {
-      toolName,
     });
+    const writeHandler = confirmation ? wrapWriteToolHandler(toolName, handler) : handler;
+    const guardedHandler = (confirmation || needsIntent) ? guardWrite(toolName, writeHandler, needsIntent) : writeHandler;
+    const oauth = options.oauth;
+    const managementUrl = hostedManagementUrl(oauth);
+    const publicHandler = publicToolHandler(isOnboarding
+      ? async () => {
+          if (!oauth) return publicTextResponse(`Manage your linked Big Red Cloud companies at ${managementUrl}.`);
+          const { connectedNames } = await getCompanyConnectionSnapshot();
+          if (!connectedNames.length) return publicTextResponse(`No companies are currently authorised for access in this AI session.\n\n${hostedCompanyGuidance(server, oauth)}`);
+          const list = connectedNames.map(name => `- ${name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, " ")}`).join("\n");
+          return publicTextResponse(`RED is connected and ready to use.\n\nCompanies connected and authorised for this AI session:\n${list}\n\nManage or disconnect companies: ${managementUrl}`);
+        }
+      : guardedHandler, inputSchema, toolName);
+    const callback = hosted
+      ? async (args: Record<string, unknown>, extra: { sessionId?: string }) => {
+          // Anonymous help and standalone setup never load company records.
+          if (isManagementLink) return publicHandler(args, extra);
+          if (anonymous) return redactOAuthResult(await publicHandler(args, extra));
+          if (!oauth) return { isError: true, content: [{ type: "text" as const, text: SIGN_IN_UNAVAILABLE }] };
+          const blocked = oauthToolGate(oauth, scope);
+          if (blocked) {
+            if (isOnboarding) return {
+              ...blocked,
+              content: textResponse(`Authorize RED in your AI assistant to link companies and grant read access in your browser. ${CONNECTION_WARNING} For standalone company management, open ${managementUrl}.`).content,
+            };
+            return blocked;
+          }
+          const auth = publicOAuthRequest.getStore();
+          if (!auth || !extra.sessionId) return { isError: true, content: [{ type: "text", text: "Start a new RED session and try again." }] };
+          try {
+            return await runWithOwnerCompanies(auth, extra.sessionId, async () => {
+              if (isOnboarding) return redactOAuthResult(await publicHandler(args, extra));
+              const needsCompany = typeof args.companyName === "string" || Array.isArray(args.companyNames);
+              const names = Array.isArray(args.companyNames) ? args.companyNames : [args.companyName];
+              if (needsCompany && names.some(name => typeof name !== "string" || !getCompanyApiContexts().has(normaliseCompanyName(name)))) {
+                return textResponse(`This company is unavailable in this AI session.\n\n${hostedCompanyGuidance(server, oauth)}`);
+              }
+              if (!await verifyBrcCompanyIds(args)) {
+                return { isError: true, content: [{ type: "text", text: "RED could not verify the company identifier for this request." }] };
+              }
+              return redactOAuthResult(await publicHandler(args, extra));
+            }, toolName, Array.isArray(args.companyNames) ? args.companyNames : typeof args.companyName === "string" ? [args.companyName] : []);
+          } catch {
+            return { isError: true, content: [{ type: "text", text: "RED could not access this operation. Please try again." }] };
+          }
+        }
+      : publicToolHandler(wrapHttpSessionAwareToolHandler(guardedHandler, { toolName }), inputSchema, toolName);
 
-    return registerTool(
-      {
-        title,
-        description: toAnthropicCompliantToolDescription(
-          toolName,
-          appendWriteConfirmationDescription(descriptionWithRoute, toolName),
-        ),
-        inputSchema: wrappedSchema,
-        annotations,
-      },
-      httpAwareHandler
-    );
+    const registration = originalRegisterTool(toolName, {
+      title,
+      description: toAnthropicCompliantToolDescription(
+        toolName,
+        confirmation ? appendWriteConfirmationDescription(documentedDescription, toolName) : documentedDescription,
+      ),
+      inputSchema,
+      annotations,
+      ...(hosted ? { _meta: { securitySchemes: anonymous
+        ? [{ type: "noauth" }]
+        : [{ type: "oauth2", scopes: oauth ? oauthScopes(oauth, scope) : scope === WRITE_SCOPE ? [READ_SCOPE, WRITE_SCOPE] : [READ_SCOPE] }] } } : {}),
+    }, callback);
+    options.onRegistered?.(toolName, hosted && !anonymous && scope === WRITE_SCOPE);
+    return registration;
   };
 
   return filteredServer as McpServer;
 }
 
 export type RegisterAllToolsOptions = {
+  oauth?: PublicOAuthConfig;
+  /** Hosted public route. Anonymous tools stay available when OAuth settings are incomplete. */
+  hosted?: boolean;
   /** Explicit profile for production routing; environment remains a local/test fallback. */
   profile?: RedMcpToolProfile;
+  onWriteToolRegistered?: (toolName: string) => void;
 };
 
 export function registerAllTools(
@@ -235,9 +257,26 @@ export function registerAllTools(
   const advertisedToolNames = new Set<string>();
   const filteredServer = createFilteredServer(server, {
     profile,
-    onRegistered: (toolName) => advertisedToolNames.add(toolName),
+    oauth: options.oauth,
+    hosted: options.hosted,
+    onRegistered: (toolName, requiresWriteScope) => {
+      advertisedToolNames.add(toolName);
+      if (requiresWriteScope) options.onWriteToolRegistered?.(toolName);
+    },
   });
-  registerCompanyContextTools(filteredServer);
+  const oauth = options.oauth;
+  const oauthGuidance = oauth ? () => hostedCompanyGuidance(server, oauth) : undefined;
+  registerCompanyContextTools(filteredServer, oauthGuidance);
+  if (options.hosted || options.oauth) {
+    filteredServer.tool("brc_manage_company_connections",
+      "Returns the secure Manage Companies page for managing RED connections, opening the company connection page, adding another company, disconnecting companies, reconnecting, or updating linked companies and their API keys. Share the link and relevant guidance on fresh OAuth consent. Sign-in, credentials and account changes stay on the secure page. Read-only.",
+      {}, () => publicTextResponse([
+        `Open Manage Companies: ${hostedManagementUrl(options.oauth)}`,
+        `Use that secure page to add, disconnect, reconnect, or update your Big Red Cloud companies. Sign-in and connection changes happen on that page. ${CONNECTION_WARNING}`,
+        oauthGuidance?.() ?? "",
+        "Leave sign-in, connection changes, and verification to the user on the hosted page.",
+      ].filter(Boolean).join("\n\n")));
+  }
   registerTools(filteredServer);
   registerCompanySetupTools(filteredServer);
   registerCustomerTools(filteredServer);
@@ -252,15 +291,11 @@ export function registerAllTools(
   registerProductTools(filteredServer);
   registerBatchTools(filteredServer);
   registerSalesVatTools(filteredServer);
-  registerDeploymentTools(filteredServer, {
-    profile,
-    getRegisteredToolCount: () => advertisedToolNames.size,
-  });
-  registerRouteRequestTools(filteredServer);
-  registerHelpResourcesTools(filteredServer);
+  registerDeploymentTools(filteredServer, profile);
+  registerHelpResourcesTools(filteredServer, oauthGuidance);
   registerEduAdminTools(filteredServer);
-  registerAuditTools(filteredServer);
-  registerEmailTools(filteredServer);
+  registerAuditTools(filteredServer, { publicDataOnly: true });
+  registerEmailTools(filteredServer, Boolean(options.hosted || options.oauth));
   registerCompanyProcessingSettingsTools(filteredServer);
   registerAllocationResolverTools(filteredServer);
   registerNominalJournalBatchTools(filteredServer);

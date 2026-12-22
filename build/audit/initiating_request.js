@@ -57,12 +57,32 @@ export function peekInitiatingRequestForRoute(jti) {
 export function getActiveInitiatingRequest() {
     return initiatingRequestAls.getStore()?.requestSummary;
 }
-export async function runWithInitiatingRequest(requestSummary, operation) {
+export function rememberConfirmationForRoute(jti, message) {
+    pruneExpiredRouteRequests();
+    const record = routeRequestByJti.get(jti);
+    if (record)
+        record.confirmationSummary = sanitizeInitiatingRequest(message);
+}
+export function getConfirmationForRoute(jti) {
+    pruneExpiredRouteRequests();
+    return routeRequestByJti.get(jti)?.confirmationSummary;
+}
+export function describeConfirmedWriteRequest(args) {
+    const field = ["confirmWrite", "confirmDelete", "confirmCreate", "confirmSend", "confirmProcess", "confirmClear"]
+        .find((key) => args[key] === true);
+    const state = initiatingRequestAls.getStore();
+    return [
+        `Write approval: confirmed tool call (${field ?? "confirmation"}=true).`,
+        state?.confirmationSummary ? `Confirmation received by RED: ${state.confirmationSummary}` : "Confirmation wording was not received by RED.",
+        state?.requestSummary ? `Originating intent (not write authorization): ${state.requestSummary}` : "",
+    ].filter(Boolean).join(" ");
+}
+export async function runWithInitiatingRequest(requestSummary, operation, confirmationSummary) {
     const sanitized = sanitizeInitiatingRequest(requestSummary);
     if (!sanitized) {
         return await operation();
     }
-    return initiatingRequestAls.run({ requestSummary: sanitized }, async () => operation());
+    return initiatingRequestAls.run({ requestSummary: sanitized, confirmationSummary: sanitizeInitiatingRequest(confirmationSummary) }, async () => operation());
 }
 export function __resetInitiatingRequestsForTests() {
     routeRequestByJti.clear();

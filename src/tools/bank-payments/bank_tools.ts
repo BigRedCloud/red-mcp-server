@@ -1,10 +1,10 @@
+import { publicTextResponse } from "../../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../../server.js";
 import {
   brcJsonRequest,
   companyNameSchema,
   jsonResponse,
-  textResponse,
 } from "../../shared.js";
 import {
   registerRawDeleteTool,
@@ -114,7 +114,7 @@ export function registerBankTools(server: ServerType) {
       ].filter(([, value]) => value === undefined || value === "");
 
       if (missingRequiredFields.length > 0) {
-        return textResponse(
+        return publicTextResponse(
           [
             "I cannot create the bank account yet because some required details are missing.",
             "",
@@ -133,7 +133,7 @@ export function registerBankTools(server: ServerType) {
       }
 
       if (!confirmCreate) {
-        return textResponse(
+        return publicTextResponse(
           [
             "Bank account preview — not created yet",
             "",
@@ -149,13 +149,13 @@ export function registerBankTools(server: ServerType) {
             `Default bank account: ${payload.isDefaultBank ? "Yes" : "No"}`,
             "",
             payload.accountName ? `Account name: ${String(payload.accountName)}` : undefined,
-            payload.sortCode ? `Sort code: ${String(payload.sortCode)}` : undefined,
-            payload.accountNumber ? `Account number: ${String(payload.accountNumber)}` : undefined,
+            payload.sortCode ? "Sort code supplied" : undefined,
+            payload.accountNumber ? "Account number supplied" : undefined,
             payload.internationalBankAccountNumber
-              ? `IBAN: ${String(payload.internationalBankAccountNumber)}`
+              ? "IBAN supplied"
               : undefined,
             payload.businessIdentifierCode
-              ? `BIC: ${String(payload.businessIdentifierCode)}`
+              ? "BIC supplied"
               : undefined,
             "",
             "Please review this carefully.",

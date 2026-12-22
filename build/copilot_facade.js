@@ -1,3 +1,4 @@
+import { auditCompanyAuthorization } from "./telemetry/company_authorization.js";
 import { COMPANY_MANAGEMENT_TOOL } from "./copilot_company_management.js";
 import { COPILOT_HELP_NAMES } from "./copilot_help.js";
 import { advancePage, freshPaging, pagingArgs, pagingSchema } from "./copilot_paging.js";
@@ -204,7 +205,7 @@ async function scope(companyName) {
     if (resolveActiveMcpSessionId())
         throw new FacadeError("query_unavailable", "A federated request context is required.");
     await ensureConnectionStoreInitialized();
-    const all = await getConnectionStore().entra.listCompanies(owner);
+    const all = await getConnectionStore().entra.listCurrentAuthorizedCompanies(owner);
     const companies = companyName === undefined ? all : all.filter(company => normaliseCompanyName(company.companyName) === normaliseCompanyName(companyName));
     if (!companies.length)
         throw new FacadeError(companyName ? "company_unavailable" : "connection_required", "Use search_customers with an empty query to discover or connect your linked companies.");
@@ -220,12 +221,12 @@ async function scope(companyName) {
         return text.replace(/(?:Bearer|Basic)\s+\S+/gi, "[redacted]")
             .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]");
     };
-    return { owner: ownerKey(owner), companies, clean };
+    return { owner: ownerKey(owner), identity: owner, companies, clean };
 }
 function binding(context, purpose, parameters) {
     return createHash("sha256").update(JSON.stringify([
-        context.owner, purpose, parameters,
-        context.companies.map(company => [company.companyName, company.updatedAt, company.expiresAt]),
+        context.owner, context.identity.clientId, purpose, parameters,
+        context.companies.map(company => [company.companyName, company.authorizationId, company.updatedAt, company.expiresAt]),
     ])).digest("hex");
 }
 function cursorFor(context, hash, supplied) {
@@ -245,6 +246,8 @@ async function read(context, index, tool, args) {
     const company = context.companies[index];
     if (company.expiresAt <= Date.now())
         throw new Error("Expired company");
+    auditCompanyAuthorization({ operation: "tool", outcome: "allowed", owner: context.identity,
+        clientId: context.identity.clientId, companyId: company.companyId, companyName: company.companyName, toolName: tool });
     const contexts = new Map([[normaliseCompanyName(company.companyName), {
                 companyName: company.companyName, apiKey: decodeStoredApiKey(company.encryptedSecret), expiresAt: company.expiresAt,
             }]]);

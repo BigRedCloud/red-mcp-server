@@ -1,3 +1,4 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
 import type { ServerType } from "../server.js";
 import {
@@ -5,7 +6,6 @@ import {
   brcJsonRequest,
   companyNameSchema,
   jsonResponse,
-  textResponse,
 } from "../shared.js";
 
 const bookTranIdSchema = z
@@ -20,7 +20,7 @@ const allocationResolverIdSchema = z
   .positive()
   .describe("Allocation resolver id to reverse/delete.");
 
-const allocationResolverUpdateSchema = z.object({
+const allocationResolverUpdateSchema = z.strictObject({
   id: z
     .number()
     .int()
@@ -148,7 +148,7 @@ export function registerAllocationResolverTools(server: ServerType) {
       });
 
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           buildAllocationSummary({
             companyName,
             bookTranId: payload.bookTranId,
@@ -211,7 +211,7 @@ export function registerAllocationResolverTools(server: ServerType) {
     },
     async ({ companyName, id, confirmWrite }) => {
       if (confirmWrite !== true) {
-        return textResponse(
+        return publicTextResponse(
           [
             "Allocation reversal preview — not posted yet",
             "",

@@ -1,8 +1,7 @@
-import { decryptCredentialSecret, encodeCredentialSecretForMemory, decodeCredentialSecretFromMemory, encryptCredentialSecret, } from "./credential_encryption.js";
+import { decryptCredentialSecret, encodeCredentialSecretForMemory, decodeCredentialSecretFromMemory, encryptCredentialSecret, resolveCredentialEncryptionMaterial, } from "./credential_encryption.js";
 /** Encodes an API key for storage (encrypt when persistent storage is configured). */
 export function encodeStoredApiKey(apiKey) {
-    const encryptionMaterial = process.env.RED_CONNECT_ENCRYPTION_KEY?.trim() ||
-        process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim();
+    const encryptionMaterial = resolveCredentialEncryptionMaterial();
     if (encryptionMaterial) {
         return `enc:${encryptCredentialSecret(apiKey)}`;
     }

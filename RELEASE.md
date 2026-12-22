@@ -6,6 +6,7 @@ Customer-facing release information is also published through the Big Red Cloud 
 
 ## Releases
 
+- [Red 2.0.0 — 22 December 2026](releases/2.0.0.md) — cumulative public GitHub release covering customer-facing updates since public GitHub v1.8.0
 - [Red 1.8.0 — 2 October 2026](releases/1.8.0.md)
 - [Red 1.7.0 — 27 August 2026](releases/1.7.0.md) — cumulative public GitHub release consolidating customer-facing updates 1.6.1 through 1.6.3 since public GitHub v1.6.0
 - [Red 1.6.0 — 18 August 2026](releases/1.6.0.md)

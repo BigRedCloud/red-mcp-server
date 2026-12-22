@@ -64,7 +64,7 @@ function runNodeTest(files, extraArgs, label) {
   return new Promise((resolve, reject) => {
     const child = spawn(
       process.execPath,
-      ["--test", ...extraArgs, ...files.map(toRunnerPath)],
+      ["--import", "./scripts/test_environment.mjs", "--test", ...extraArgs, ...files.map(toRunnerPath)],
       {
         cwd: root,
         stdio: "inherit",

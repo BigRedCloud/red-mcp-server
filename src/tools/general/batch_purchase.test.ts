@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { purchaseBatchItemSchema, registerBatchTools } from "./batch_tools.js";
 import { normalizeBatchItems } from "./payloads_tools.js";
+import { buildToolWritePayloadPreview } from "../../guards/write_confirmation.js";
+import { projectAccountingResponse } from "../../public_response_projections.js";
 
 const successfulStagingPurchase = {
   opCode: 1 as const,
@@ -68,6 +70,36 @@ test("batch purchase schema requires the generated-reference builder fields", ()
     }).success,
     false,
   );
+});
+
+test("mixed batch normalization preserves both selected classifications", () => {
+  const exempt = {
+    ...successfulStagingPurchase,
+    item: { ...successfulStagingPurchase.item, vatTypeId: 4, vatPercentage: 0, totalVAT: 0, total: 20, unpaid: 20 },
+  };
+  assert.equal(purchaseBatchItemSchema.safeParse(exempt).success, true);
+  const items = normalizeBatchItems("/v1/purchases", [successfulStagingPurchase, exempt]);
+  assert.deepEqual(items.map(({ item }) => [item.vatTypeId, item.totalVAT]), [[1, 4.6], [4, 0]]);
+});
+
+test("manual, generated and batch previews expose the Domestic rate and reconciled totals", () => {
+  const purchase = successfulStagingPurchase.item;
+  for (const [tool, input] of [
+    ["brc_create_purchase", { ...purchase, reference: "PUR-76" }],
+    ["brc_create_purchase_gen_ref", purchase],
+    ["brc_batch_purchases", { items: [successfulStagingPurchase] }],
+  ] as const) {
+    const projected = projectAccountingResponse({
+      status: "confirmation_required",
+      payloadPreview: buildToolWritePayloadPreview(tool, input),
+    }, tool, false) as { payloadPreview: unknown };
+    const preview = (Array.isArray(projected.payloadPreview)
+      ? projected.payloadPreview[0].item : projected.payloadPreview) as Record<string, unknown>;
+    assert.equal(preview.vatClassification, "Domestic");
+    assert.equal(preview.vatTypeId, 1);
+    assert.deepEqual([preview.totalNet, preview.totalVAT, preview.total], [20, 4.6, 24.6]);
+    assert.deepEqual(preview.vatEntries, [{ id: 0, vatRateId: 1670005, percentage: 23, amount: 20 }]);
+  }
 });
 
 test("batch purchase normalization produces the confirmed BRC payload", () => {

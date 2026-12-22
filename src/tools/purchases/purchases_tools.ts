@@ -3,16 +3,17 @@ import type {ServerType} from "../../server.js"
 import {
     brcFetch,
     brcJsonRequest,
-    cloneJson,
     companyNameSchema,
     getTimestampFromRecord,
     jsonResponse,
-    round2,
     type JsonRecord,
   }  from "../../shared.js";
   import{buildPurchasePayload} from "../general/payloads_tools.js";
-  import { loadAndEnforceTransactionSettings } from "../../guards/company_processing_settings.js";
-  import { loadAndEnforceReferenceSettings } from "../../guards/company_reference_settings.js";
+  import { createPurchase } from "./purchase_create.js";
+  import { preparePurchaseUpdate, purchaseUpdatePlan } from "../../guards/purchase_update.js";
+  import { confirmCounterpartyExplicitSchema } from "../../guards/write_confirmation.js";
+
+import { purchaseCreateVatType } from "../../guards/purchase_vat.js";
 
 export function registerPurchaseTools(server: ServerType){
 
@@ -40,54 +41,14 @@ server.tool(
       netAmount: z.number().describe("Net amount before VAT."),
       vatRateId: z.number().int().describe("VAT rate id."),
       vatPercentage: z.number().describe("VAT percentage."),
+      vatTypeId: purchaseCreateVatType,
       reference: z.string().optional().describe("Required when the company is configured for manual purchase references."),
     },
     async ({ companyName, ...args }) => {
-      const payload = buildPurchasePayload(args);
-      if (args.reference !== undefined) (payload as JsonRecord).reference = args.reference;
-
-      await loadAndEnforceTransactionSettings(String(companyName), "purchase", payload);
-      const { warnings: referenceWarnings } = await loadAndEnforceReferenceSettings(
-        String(companyName),
-        "purchase",
-        payload,
-        "manual"
-      );
-  
-      let createResponse;
-
-try {
-  createResponse = await brcJsonRequest(
-    companyName,
-    "POST",
-    "/v1/purchases",
-    payload
-  );
-} catch (error) {
-  return jsonResponse({
-    success: false,
-    message:
-      "BRC rejected the purchase create request. Red attempted the requested date rather than automatically blocking it because of the financial year.",
-    companyName,
-    entryDate: payload.entryDate,
-    procDate: payload.procDate,
-    error:
-      error instanceof Error
-        ? error.message
-        : String(error),
-  });
-}
-return jsonResponse({
-  success: true,
-  message: "Purchase created using structured MCP fields.",
-  companyName,
-  payloadSent: payload,
-  referenceWarnings:
-    referenceWarnings.length > 0
-      ? referenceWarnings
-      : undefined,
-  createResponse,
-});    }
+      return createPurchase(companyName, "/v1/purchases", {
+        ...buildPurchasePayload(args), reference: args.reference,
+      });
+    }
   );
   
   server.tool(
@@ -112,50 +73,11 @@ return jsonResponse({
       netAmount: z.number().positive(),
       vatRateId: z.number().int().positive(),
       vatPercentage: z.number(),
+      vatTypeId: purchaseCreateVatType,
     },
     async ({ companyName, ...args }) => {
-      const payload = buildPurchasePayload({ ...args, supplierId: String(args.supplierId) });
-      await loadAndEnforceTransactionSettings(String(companyName), "purchase", payload);
-      const { warnings: referenceWarnings } = await loadAndEnforceReferenceSettings(
-        String(companyName),
-        "purchase",
-        payload,
-        "generated"
-      );
-      let createResponse;
-
-try {
-  createResponse = await brcJsonRequest(
-    companyName,
-    "POST",
-    "/v1/purchases/createPurchaseWithGeneratingReference",
-    payload
-  );
-} catch (error) {
-  return jsonResponse({
-    success: false,
-    message:
-      "BRC rejected the purchase create request. Red attempted the requested date rather than automatically blocking it because of the financial year.",
-    companyName,
-    entryDate: payload.entryDate,
-    procDate: payload.procDate,
-    error:
-      error instanceof Error
-        ? error.message
-        : String(error),
-  });
-}
-return jsonResponse({
-  success: true,
-  message: "Purchase created using structured MCP fields.",
-  companyName,
-  payloadSent: payload,
-  referenceWarnings:
-    referenceWarnings.length > 0
-      ? referenceWarnings
-      : undefined,
-  createResponse,
-});
+      return createPurchase(companyName, "/v1/purchases/createPurchaseWithGeneratingReference",
+        buildPurchasePayload({ ...args, supplierId: String(args.supplierId) }));
     }
   );
   
@@ -165,56 +87,31 @@ return jsonResponse({
       "Updates a BRC purchase using structured MCP fields.",
       "Historical transaction dates are not automatically blocked.",
       "Existing historical purchases may support text, monetary, date and delete operations; the BRC endpoint is the source of truth.",
-      "When changing monetary values, preserve the existing unpaid/unallocated state and allow BRC to recalculate allocation fields where required.",
+      "Text edits preserve accounting lines and totals. Specify a line ID for line edits on multi-line purchases.",
+      "Replacing the supplier requires its ID, account code and explicit counterparty confirmation.",
     ].join(" "),
     {
       companyName: companyNameSchema,
       id: z.union([z.string(), z.number()]).describe("Purchase id."),
       supplierId: z.string().optional(),
       acCode: z.string().optional(),
+      confirmCounterpartyExplicit: confirmCounterpartyExplicitSchema,
       note: z.string().optional(),
+      reference: z.string().optional(),
       entryDate: z.string().optional(),
       procDate: z.string().optional(),
       bookTranTypeId: z.number().int().optional(),
       analysisCategoryId: z.number().int().optional(),
+      analysisEntryId: z.number().int().positive().optional().describe("Existing analysis line ID. Required for line edits on multi-line purchases."),
       accountCode: z.string().optional(),
       description: z.string().optional(),
       netAmount: z.number().optional(),
       vatRateId: z.number().int().optional(),
       vatPercentage: z.number().optional(),
+      vatTypeId: z.number().int().positive().optional().describe("Company VAT type ID. A simple zero-rated Domestic purchase can be reclassified as VAT Exempt."),
     },
-    async ({ companyName, id, supplierId, acCode, note, entryDate, procDate, bookTranTypeId, analysisCategoryId, accountCode, description, netAmount, vatRateId, vatPercentage }) => {
-      const current = await brcFetch(companyName, `/v1/purchases/${encodeURIComponent(id)}`);
-      if (!current || typeof current !== "object" || Array.isArray(current)) throw new Error(`Could not read purchase ${id} before update.`);
-  
-      const payload = cloneJson(current) as JsonRecord;
-      if (supplierId !== undefined) payload.supplierId = Number(supplierId);
-      if (acCode !== undefined) payload.acCode = acCode;
-      if (note !== undefined) payload.note = note;
-      if (entryDate !== undefined) payload.entryDate = entryDate;
-      if (procDate !== undefined) payload.procDate = procDate;
-      if (bookTranTypeId !== undefined) payload.bookTranTypeId = bookTranTypeId;
-  
-      const shouldRebuildMoney = netAmount !== undefined || vatRateId !== undefined || vatPercentage !== undefined || analysisCategoryId !== undefined || accountCode !== undefined || description !== undefined;
-  
-      if (shouldRebuildMoney) {
-        const existingAcEntry = Array.isArray(payload.acEntries) && payload.acEntries[0] ? (payload.acEntries[0] as JsonRecord) : {};
-        const existingVatEntry = Array.isArray(payload.vatEntries) && payload.vatEntries[0] ? (payload.vatEntries[0] as JsonRecord) : {};
-        const finalNet = netAmount !== undefined ? round2(netAmount) : typeof payload.totalNet === "number" ? round2(payload.totalNet) : 0;
-        const finalVatPercentage = vatPercentage !== undefined ? vatPercentage : typeof existingVatEntry.percentage === "number" ? existingVatEntry.percentage : 23;
-        const finalVatRateId = vatRateId !== undefined ? vatRateId : typeof existingVatEntry.vatRateId === "number" ? existingVatEntry.vatRateId : 0;
-        const finalVat = round2(finalNet * (finalVatPercentage / 100));
-        const finalTotal = round2(finalNet + finalVat);
-  
-        payload.totalNet = finalNet;
-        payload.totalVAT = finalVat;
-        payload.total = finalTotal;
-        
-        payload.netGoods = 0;
-        payload.netServices = 0;
-        payload.acEntries = [{ ...existingAcEntry, accountCode: accountCode ?? existingAcEntry.accountCode, analysisCategoryId: analysisCategoryId ?? existingAcEntry.analysisCategoryId, description: description ?? existingAcEntry.description ?? "Purchase", value: finalNet }];
-        payload.vatEntries = [{ ...existingVatEntry, vatRateId: finalVatRateId, percentage: finalVatPercentage, amount: finalNet }];
-      }
+    async ({ companyName, id, ...updates }) => {
+      const payload = purchaseUpdatePlan.getStore() ?? await preparePurchaseUpdate({ companyName, id, ...updates });
   
       let updateResponse;
 
@@ -229,7 +126,7 @@ try {
   return jsonResponse({
     success: false,
     message:
-      "BRC rejected the purchase update. Red attempted the requested historical update rather than automatically blocking it.",
+      "BRC rejected the purchase update.",
     companyName,
     id,
     entryDate: payload.entryDate,

@@ -3,7 +3,7 @@ import { loadAndEnforceTransactionSettings } from "../../guards/company_processi
 import { brcJsonRequest, companyNameSchema, jsonResponse } from "../../shared.js";
 import { registerListTool, registerGetTool } from "../../tools/general/list_tools.js";
 import { registerRawUpdateTool, registerRawDeleteTool, registerRawBatchTool, } from "../../tools/general/crud_tools.js";
-import { buildCashPaymentPayload, buildCashReceiptPayload, buildPaymentPayload, todayIsoDate, unwrapPayload, } from "../../tools/general/payloads_tools.js";
+import { buildCashPaymentPayload, buildCashReceiptPayload, buildPaymentPayload, todayIsoDate, unwrapPayload, validateCashReceiptInput, CASH_RECEIPT_REFERENCE_UNSUPPORTED, } from "../../tools/general/payloads_tools.js";
 import { cashPaymentBatchItemSchema, cashReceiptBatchItemSchema, paymentBatchItemSchema, } from "./cash_batch_schemas.js";
 const GROUP_B_BATCH_SCHEMA_OPTIONS = {
     exposePriceBasis: false,
@@ -72,20 +72,20 @@ export function registerCashPaymentTools(server) {
     // Cash Receipts
     registerListTool(server, "brc_list_cash_receipts", "Lists BRC cash receipts.", "/v1/cashReceipts");
     registerGetTool(server, "brc_get_cash_receipt", "Gets one BRC cash receipt by id.", "/v1/cashReceipts", "Cash receipt");
-    server.tool("brc_create_cash_receipt", "Creates a BRC cash receipt. Accepts either a raw payload object or common flat fields. entryDate/procDate default to today. VAT rate fields are only sent when the company's VAT on Cash Receipt setting is enabled.", {
+    server.tool("brc_create_cash_receipt", "Creates a BRC cash receipt. Accepts either a raw payload object or common flat fields. Customer-ledger receipts require both customerId and acCode resolved for the same customer; neither field alone is sufficient. Analysed receipts may instead supply an analysis allocation without a customer. entryDate defaults to today; procDate defaults to entryDate. The preview shows these resolved dates; carry them into the confirmation call to preserve them if confirming on a later day. VAT rate fields are only sent when the company's VAT on Cash Receipt setting is enabled.", {
         companyName: companyNameSchema,
         // Raw BRC payload support
-        payload: z.record(z.string(), z.unknown()).optional(),
+        payload: z.record(z.string(), z.unknown()).optional().describe("Raw cash-receipt fields. Customer-ledger mode requires both customerId and acCode for the same resolved customer; analysed mode uses analysis allocation instead."),
         // Common flat fields
         note: z.string().optional(),
-        reference: z.string().optional(),
+        reference: z.string().refine(() => false, CASH_RECEIPT_REFERENCE_UNSUPPORTED).optional().describe(CASH_RECEIPT_REFERENCE_UNSUPPORTED),
         details: z.string().optional(),
-        entryDate: z.string().optional(),
-        procDate: z.string().optional(),
+        entryDate: z.string().optional().describe("Entry date; defaults to today and is shown in the preview."),
+        procDate: z.string().optional().describe("Processing date; defaults to entryDate and is shown in the preview."),
         bookTranTypeId: z.number().int().optional(),
         total: z.number().optional(),
-        customerId: z.number().int().positive().optional(),
-        acCode: z.string().optional(),
+        customerId: z.number().int().positive().optional().describe("Resolved customer id. Customer-ledger receipts also require acCode for the same customer; analysed receipts can omit both."),
+        acCode: z.string().optional().describe("Resolved customer account code. Customer-ledger receipts also require customerId for the same customer; analysed receipts can omit both."),
         ledger: z.number().optional(),
         analysisCategoryId: z.number().int().positive().optional(),
         accountCode: z.string().optional(),
@@ -103,9 +103,10 @@ export function registerCashPaymentTools(server) {
         acEntries: z.array(z.record(z.string(), z.unknown())).optional(),
         vatEntries: z.array(z.record(z.string(), z.unknown())).optional(),
         customFields: z.array(z.unknown()).optional(),
-        detailCollection: z.array(z.unknown()).optional(),
+        detailCollection: z.array(z.string()).optional(),
     }, async ({ companyName, ...args }) => {
         const merged = unwrapPayload(args);
+        validateCashReceiptInput(merged);
         const processingSettings = await loadAndEnforceTransactionSettings(companyName, "cash_receipt", merged);
         const vatOnCashEnabled = processingSettings.vatOnCashReceiptsEnabled === true;
         const payload = buildCashReceiptPayload(merged, { vatOnCashEnabled });

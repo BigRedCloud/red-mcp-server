@@ -107,7 +107,8 @@ test("brc_create_sales_invoice_gen_ref schema registration includes connectionRe
     registerAllTools({
         registerTool(name, config) {
             if (config.inputSchema && typeof config.inputSchema === "object") {
-                tools.set(name, config.inputSchema);
+                const schema = config.inputSchema;
+                tools.set(name, schema.shape ?? schema);
             }
         },
         resource() { },
@@ -119,7 +120,16 @@ test("brc_create_sales_invoice_gen_ref schema registration includes connectionRe
     assert.ok(schema);
     assert.ok(schema.connectionRef, "expected connectionRef on MCP-facing schema");
 });
-test("supplied connectionRef is active during preview write-preflight and omitted from payloadPreview", async () => {
+test("supplied connectionRef is active during preview write-preflight and omitted from payloadPreview", async (t) => {
+    const requests = [];
+    t.mock.method(globalThis, "fetch", async (input, init) => {
+        const path = new URL(String(input)).pathname;
+        const method = init?.method ?? "GET";
+        requests.push({ path, method });
+        assert.equal(path, "/api/v1/customers/100");
+        assert.equal(method, "GET");
+        return new Response(JSON.stringify({ id: 100, email: "synthetic@example.test", phone: "unit-test-phone" }));
+    });
     let refDuringVatPreflight;
     let companiesDuringVatPreflight = [];
     let handlerCalled = false;
@@ -154,6 +164,7 @@ test("supplied connectionRef is active during preview write-preflight and omitte
         const previewBlob = JSON.stringify(payloadPreview);
         assert.equal(/redconn_/i.test(previewBlob), false, "customer-facing payloadPreview must not include redconn_ values");
         assertNoMissingConnectionRefMessage(body);
+        assert.deepEqual(requests, [{ path: "/api/v1/customers/100", method: "GET" }]);
     }
     finally {
         setSalesVatCategoryContextLoaderForTests(async () => buildSalesVatCategoryContext(VAT_CATEGORIES, VAT_RATES));

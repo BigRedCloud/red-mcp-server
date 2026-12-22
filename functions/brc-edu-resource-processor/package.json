@@ -7,7 +7,7 @@
   "main": "build/index.js",
   "scripts": {
     "build": "tsc",
-    "test": "npm run build && node --test build/**/*.test.js",
+    "test": "npm run build && node --import ../../scripts/test_environment.mjs --test build/**/*.test.js",
     "start": "func start"
   },
   "dependencies": {

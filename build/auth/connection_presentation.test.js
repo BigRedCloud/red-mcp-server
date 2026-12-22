@@ -1,5 +1,82 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { renderApprovalFailurePage, renderApprovalResultsPage, renderManagePage, renderManageSignInPage } from "./connection_page.js";
+import { CONNECTION_WARNING } from "./phishing_warning.js";
+test("approval page escapes the signed-in account and pending company names", () => {
+    const page = renderManagePage({
+        csrfToken: "csrf",
+        companies: [],
+        accountLabel: `user<script>"@example.test`,
+        pendingCompanies: ["Pending <co>"],
+        oauth: {
+            csrfToken: "approve", cancelToken: "cancel", clientHost: "chatgpt.com",
+            canWrite: false, writeSkills: false, emailSkills: false,
+        },
+    });
+    assert.match(page, /Signed in as <strong>user&lt;script&gt;&quot;@example\.test<\/strong>/);
+    assert.match(page, /Big Red Cloud accepted the API keys for these companies\. They connect when you authorize RED\./);
+    assert.match(page, /<strong>Pending &lt;co&gt;<\/strong>/);
+    assert.match(page, /Authorize RED/);
+    assert.match(page, /Use a different account/);
+    assert.match(page, /name="switchAccount" value="yes"/);
+    assert.equal(page.includes("Pending <co>"), false);
+    assert.equal(page.includes(`user<script>"@example.test`), false);
+});
+test("approval results name failures and a missing Microsoft account stays display-only", () => {
+    const results = renderApprovalResultsPage({
+        connected: ["Connected <co>"],
+        failed: ["Failed <co>"],
+        continueToken: "continue-token",
+        clientHost: "chatgpt.com",
+    });
+    assert.match(results, /These companies could not be connected/);
+    assert.match(results, /Failed &lt;co&gt;/);
+    assert.match(results, /Connected &lt;co&gt;/);
+    assert.match(results, /name="decision" value="continue"/);
+    assert.match(results, /stay connected to your account even if you leave this page/);
+    assert.match(results, /not authorized by this request until you click Continue/);
+    assert.equal(results.includes("Failed <co>"), false);
+    assert.equal(results.includes("code="), false);
+    assert.equal(results.includes("apiKey"), false);
+    const failure = renderApprovalFailurePage(["Failed <co>"]);
+    assert.match(failure, /Nothing was saved/);
+    assert.match(failure, /Failed &lt;co&gt;/);
+    assert.equal(failure.includes("Failed <co>"), false);
+    const unnamed = renderManagePage({
+        csrfToken: "csrf", companies: [], microsoftAccountUnavailable: true,
+        oauth: { csrfToken: "approve", cancelToken: "cancel", clientHost: "chatgpt.com", canWrite: false, writeSkills: false, emailSkills: false },
+    });
+    assert.match(unnamed, /Signed in with Microsoft \(account name unavailable\)/);
+    assert.match(unnamed, /Use a different account/);
+    assert.match(unnamed, /name="resume" value="oauth"/);
+});
+test("RED sign-in tabs render the active method and keep simulation out of the default page", () => {
+    const page = renderManageSignInPage({ manualOnboarding: true });
+    assert.match(page, /role="tablist" aria-label="Sign-in method"/);
+    assert.match(page, /id="tab-microsoft"[^>]+aria-selected="true" tabindex="0"/);
+    assert.match(page, /id="sign-in-email" role="tabpanel" aria-labelledby="tab-email" hidden/);
+    assert.match(page, /name="method" value="onboarding"/);
+    assert.doesNotMatch(page, /staging-email-(?:request|verify)|private staging outbox|<details>/);
+    assert.match(renderManageSignInPage(), /Email verification is unavailable/);
+    assert.doesNotMatch(renderManageSignInPage(), /name="method" value="onboarding"/);
+});
+test("staging email verification restores the selected step and keeps warnings on every form", () => {
+    const request = renderManageSignInPage({ simulatedEmail: true, selected: "email", resumeOAuth: true });
+    assert.match(request, /data-sign-in-step="request">/);
+    assert.doesNotMatch(request, /value="staging-email-verify"/);
+    const verify = renderManageSignInPage({
+        simulatedEmail: true, manualOnboarding: true, emailStep: "verify", selected: "email",
+        resumeOAuth: true, message: "Invalid <code>",
+    });
+    assert.match(verify, /id="tab-email"[^>]+aria-selected="true" tabindex="0"/);
+    assert.match(verify, /id="sign-in-microsoft" role="tabpanel" aria-labelledby="tab-microsoft" hidden/);
+    assert.match(verify, /data-sign-in-step="request" hidden/);
+    assert.match(verify, /data-sign-in-step="verify">/);
+    assert.match(verify, /role="alert">Invalid &lt;code&gt;/);
+    assert.equal(verify.split(CONNECTION_WARNING).length - 1, 4);
+    assert.equal(verify.match(/name="warningAcknowledged" type="checkbox" value="yes" required/g)?.length, 4);
+    assert.equal(verify.match(/name="resume" value="oauth"/g)?.length, 4);
+});
 import { getApiKeyExpirationMs, redServerConfig, } from "../config/server_config.js";
 import { buildApiKeyRefusalMessage, buildConfirmConnectionCustomerMessage, buildCompaniesStayConnectedUserMessage, buildConnectionExpiryMetadata, buildConnectionPresentationInstructions, buildListCompanyContextsCustomerMessage, buildListCompanyContextsExpiryFields, formatCredentialTtlForUser, formatExpiryTimezonePresentation, getCredentialTtlMinutes, isDevModeEnabled, selectEarliestCompanyExpiry, shouldShowDeveloperConnectionDetails, CONNECTION_EXPIRY_ASSISTANT_INSTRUCTION, CONNECTION_REF_ASSISTANT_INSTRUCTION, CONNECTION_REF_PRESENTATION_HINT, } from "./connection_presentation.js";
 test("formatCredentialTtlForUser returns about 4 hours when TTL is 240 minutes", () => {
@@ -78,7 +155,7 @@ test("expiryMessage includes both duration and exact expiry time", () => {
     assert.match(metadata.expiryMessage, /from confirmation/i);
     assert.equal(metadata.expiryMessage.includes("local time"), false);
     assert.match(metadata.expiryMessage, /IST|UTC\+1/i);
-    assert.match(metadata.expiryMessage, /unless you start a new chat or reconnect/i);
+    assert.doesNotMatch(metadata.expiryMessage, /new chat/i);
     assert.match(metadata.expiryMessage, /remaining/i);
     assert.match(metadata.expiryMessage, /fresh secure connection link/i);
     assert.match(metadata.expiryMessage, /works only once/i);
@@ -163,4 +240,18 @@ test("connected company expiry aligns with configured credential TTL", () => {
     assert.equal(message.includes("local time"), false);
     assert.match(message, /UTC[+-]\d|IST/i);
     assert.match(buildCompaniesStayConnectedUserMessage(undefined, now), new RegExp(formatCredentialTtlForUser(expectedMinutes)));
+});
+test("real email sign-in shows inbox guidance instead of the staging outbox", () => {
+    const request = renderManageSignInPage({ emailMode: "sendgrid", selected: "email" });
+    assert.match(request, /value="staging-email-request"/);
+    assert.match(request, /We&#39;ll email you a one-time code|We'll email you a one-time code/);
+    assert.doesNotMatch(request, /private staging outbox/);
+    const verify = renderManageSignInPage({ emailMode: "sendgrid", selected: "email", emailStep: "verify" });
+    assert.match(verify, /Check your inbox for a code from RED/);
+    assert.doesNotMatch(verify, /private staging outbox/);
+    assert.doesNotMatch(request, /Your code will only come from/);
+    const named = renderManageSignInPage({ emailMode: "sendgrid", selected: "email", emailFrom: "noreply@red.example.test" });
+    assert.match(named, /Your code will only come from noreply@red\.example\.test\./);
+    const namedVerify = renderManageSignInPage({ emailMode: "sendgrid", selected: "email", emailStep: "verify", emailFrom: "noreply@red.example.test" });
+    assert.match(namedVerify, /Check your inbox for a code from RED \(noreply@red\.example\.test\)/);
 });

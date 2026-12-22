@@ -1,8 +1,15 @@
+import { fetchBrc } from "./brc_transport.js";
 import { entraRequestOwner } from "./auth/entra_auth.js";
+import { recordHostedWriteRejection, StatementEmailError } from "./guards/hosted_write_outcome.js";
+import { requireBrcListResponse } from "./brc_list_response.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID, createHash } from "node:crypto";
 import { z } from "zod";
-import { getActiveInitiatingRequest } from "./audit/initiating_request.js";
+import {
+  getActiveInitiatingRequest,
+  describeConfirmedWriteRequest,
+  runWithInitiatingRequest,
+} from "./audit/initiating_request.js";
 import {
   recordBrcDownstreamFailureTelemetry,
   telemetryIdsFromContext,
@@ -275,6 +282,8 @@ export function getRegisteredHttpSessionKeyStore(
  * In stdio mode, falls back to a shared global store (single user).
  */
 export function getCompanyApiContexts(): Map<string, CompanyApiContext> {
+  if (entraRequestOwner.getStore()) return sessionKeyStorage.getStore() ?? new Map();
+
   const sessionId = resolveActiveMcpSessionId();
   if (sessionId) {
     return resolveSessionKeyStore(sessionId);
@@ -447,6 +456,7 @@ export async function reloadSessionCredentialsFromConnectionStore(
 export async function ensureCredentialsForCurrentSession(
   companyName?: string
 ): Promise<void> {
+  if (entraRequestOwner.getStore()) return;
   const sessionId = resolveActiveMcpSessionId()?.trim();
   if (!sessionId) {
     logCredentialDebug({ step: "ensureCredentials", reason: "no_session_id" });
@@ -563,7 +573,7 @@ export async function invalidateCompanyCredential(
   companyName: string
 ): Promise<void> {
   clearCredentialForCompany(companyName);
-  await clearPersistedCompanyCredential(companyName);
+  if (!entraRequestOwner.getStore()) await clearPersistedCompanyCredential(companyName);
 }
 
 async function clearAllPersistedCompanyCredentials(): Promise<void> {
@@ -868,6 +878,9 @@ export type RedAuditOperation =
   | "change";
 
 export type RedAuditOutcome = "success" | "failure";
+
+/** A local cash-receipt safety block; no upstream write was attempted. */
+export class CashReceiptWriteBlockedError extends Error {}
 
 export type RedAuditEntry = {
   id: number;
@@ -1221,6 +1234,7 @@ function buildAuditSummary(args: {
   path: string;
   requestBody?: unknown;
   responseBody?: unknown;
+  returnedRecordId?: string;
 }): {
   action: string;
   recordType: string;
@@ -1240,7 +1254,11 @@ function buildAuditSummary(args: {
       ? (args.requestBody as JsonRecord)
       : undefined;
 
-  const recordId = coalesceRecordId(
+  const recordId = parsed.resourceKey === "purchases" && args.method === "POST"
+    ? args.returnedRecordId
+    : parsed.resourceKey === "cashReceipts"
+    ? coalesceRecordId(parsed.recordId, responseRecord?.id, responseRecord?.Id, args.returnedRecordId)
+    : coalesceRecordId(
     parsed.recordId,
     responseRecord?.id,
     responseRecord?.Id,
@@ -1252,11 +1270,22 @@ function buildAuditSummary(args: {
 
   if (parsed.subAction === "batch" && Array.isArray(args.requestBody)) {
     const count = args.requestBody.length;
-    const summary = `${action} ${count} ${parsed.recordType.toLowerCase()}${count === 1 ? "" : "s"} in ${args.companyName}.`;
+    const receiptIds = parsed.resourceKey === "cashReceipts" && Array.isArray(args.responseBody)
+      ? args.responseBody.flatMap((result) => {
+          if (!result || typeof result !== "object") return [];
+          if (typeof result.code === "number" && (result.code < 200 || result.code >= 300)) return [];
+          const item = result.item ?? result.Item;
+          const id = coalesceRecordId(item?.id, item?.Id);
+          return id !== undefined ? [id] : [];
+        })
+      : [];
+    const summary = `${action} ${count} ${parsed.recordType.toLowerCase()}${count === 1 ? "" : "s"}${receiptIds.length ? ` (returned receipt IDs: ${receiptIds.join(", ")})` : ""} in ${args.companyName}.`;
     return { action, recordType: parsed.recordType, summary };
   }
 
-  const hint = describeRecordHint(args.requestBody, recordId);
+  const hint = parsed.resourceKey === "cashReceipts"
+    ? `${recordId ?? "(ID not returned)"}${requestRecord?.acCode ? ` for customer ${requestRecord.acCode}` : ""}`
+    : describeRecordHint(args.requestBody, recordId);
   const target = hint || (recordId !== undefined ? String(recordId) : parsed.recordType.toLowerCase());
 
   let summary: string;
@@ -1436,7 +1465,7 @@ function recordConfirmedWriteFailureIfNeeded(
   const parsed = parseFailedBrcRequestFromError(error);
   const failedMethod = options?.failedMethod ?? parsed.failedMethod;
   const failedPath = options?.failedPath ?? parsed.failedPath;
-  const stage = options?.stage ?? inferConfirmedWriteFailureStage(error);
+  const stage = options?.stage ?? (error instanceof CashReceiptWriteBlockedError ? "preflight" : inferConfirmedWriteFailureStage(error));
   const errorSummary = options?.errorSummary ?? sanitizeConfirmedWriteError(error);
   store.audited = true;
   recordRedAuditEntry({
@@ -1450,6 +1479,7 @@ function recordConfirmedWriteFailureIfNeeded(
     statusText: options?.statusText ?? parsed.statusText,
     failedMethod,
     failedPath,
+    blockedBeforeRequest: error instanceof CashReceiptWriteBlockedError,
   });
 
   if (failedMethod && failedPath) {
@@ -1490,14 +1520,16 @@ export async function runConfirmedWriteWithFailureAudit<T>(
     audited: false,
   };
 
-  return confirmedWriteAuditAls.run(state, async () => {
-    try {
-      return await operation();
-    } catch (error) {
-      recordConfirmedWriteFailureIfNeeded(error);
-      throw error;
-    }
-  });
+  return runWithInitiatingRequest(describeConfirmedWriteRequest(args.args), () =>
+    confirmedWriteAuditAls.run(state, async () => {
+      try {
+        return await operation();
+      } catch (error) {
+        recordConfirmedWriteFailureIfNeeded(error);
+        throw error;
+      }
+    })
+  );
 }
 
 export function recordRedAuditEntry(args: {
@@ -1506,6 +1538,7 @@ export function recordRedAuditEntry(args: {
   path: string;
   requestBody?: unknown;
   responseBody?: unknown;
+  returnedRecordId?: string;
   mcpSessionId?: string;
   connectionId?: string;
   companyId?: string | number;
@@ -1518,6 +1551,7 @@ export function recordRedAuditEntry(args: {
   statusText?: string;
   failedMethod?: string;
   failedPath?: string;
+  blockedBeforeRequest?: boolean;
   telemetryConnectionSessionId?: string;
   telemetryClientId?: string;
 }): RedAuditEntry {
@@ -1527,8 +1561,9 @@ export function recordRedAuditEntry(args: {
   const timestampUtc = new Date().toISOString();
   const outcome: RedAuditOutcome = args.outcome ?? "success";
   const operation = resolveAuditOperation(meta.action, parsed);
-  const summary =
-    outcome === "failure"
+  const summary = args.blockedBeforeRequest
+    ? `${operation[0]!.toUpperCase()}${operation.slice(1)} blocked before upstream request: ${args.errorSummary ?? "cash receipt requires verification"}`
+    : outcome === "failure"
       ? `Failed to ${operation} ${meta.recordType}${
           meta.recordId !== undefined ? ` ${meta.recordId}` : ""
         }`.trim()
@@ -1556,9 +1591,9 @@ export function recordRedAuditEntry(args: {
     timestamp: timestampUtc,
     timestampUtc,
     companyName: args.companyName,
-    method: args.method,
+    method: args.blockedBeforeRequest ? "RED" : args.method,
     path: pathname,
-    action: meta.action,
+    action: args.blockedBeforeRequest ? "Blocked before upstream request" : meta.action,
     operation,
     outcome,
     recordType: meta.recordType,
@@ -1643,19 +1678,31 @@ function emitBrcHttpFailureTelemetry(args: {
   });
 }
 
+type BrcWriteResponseObserver = (response: {
+  statusCode: number;
+  body: unknown;
+  location: string | null;
+}) => string | undefined;
+
 export async function brcFetch(
   companyName: string,
   path: string,
-  init: RequestInit = {}
+  init: RequestInit = {},
+  expectedResponse?: "list",
+  observeWriteResponse?: BrcWriteResponseObserver,
 ) {
   const safePath = path.startsWith("/") ? path : `/${path}`;
   const method = normalizeHttpMethod(init);
   const requestBody = parseRequestBody(init);
+  const sendsStatement = safePath === "/v1/email/sendEmailStatement";
+  const guardedEmail = method === "POST" && (sendsStatement ||
+    (init.redirect === "manual" && ["/v1/email/sendSalesInvoice", "/v1/email/sendQuote"].includes(safePath)));
 
   let authorization: string;
   try {
     authorization = await getAuthorizationHeaderForCompanyAsync(companyName);
   } catch (error) {
+    if (guardedEmail) throw new StatementEmailError("connection_unavailable", undefined, sendsStatement);
     if (error instanceof CompanyNotConnectedError) {
       const payload = buildCompanyNotConnectedResponse(error.companyName, {
         otherCompaniesConnected: listConnectedCompanyNames().length > 0,
@@ -1666,7 +1713,7 @@ export async function brcFetch(
     throw error;
   }
 
-  const response = await fetch(`${BRC_API_BASE_URL}${safePath}`, {
+  const requestInit: RequestInit = {
     ...init,
     headers: {
       Accept: "application/json",
@@ -1674,11 +1721,21 @@ export async function brcFetch(
       Authorization: authorization,
       ...(init.headers ?? {}),
     },
-  });
-
-  const text = await response.text();
+  };
+  let response: Response | undefined;
+  let text: string;
+  try {
+    response = await fetchBrc(`${BRC_API_BASE_URL}${safePath}`, guardedEmail ? { ...requestInit, redirect: "manual" } : requestInit);
+    text = await response.text();
+  } catch (error) {
+    if (guardedEmail) throw new StatementEmailError(response ? "unexpected_response" : "transport_failure", response?.status, sendsStatement);
+    if (!observeWriteResponse || !response?.ok) throw error;
+    // A body read failure after a successful status must not imply the POST failed.
+    text = "";
+  }
 
   if (!response.ok) {
+    if (isWriteHttpMethod(method)) recordHostedWriteRejection();
     // Only remove stored credentials on confirmed authentication failures.
     // 403/404/422/500 and other non-auth errors must preserve the connection.
     const credentialFailure =
@@ -1686,6 +1743,10 @@ export async function brcFetch(
       responseBodyIndicatesInvalidCredential(text);
 
     if (credentialFailure) {
+      if (guardedEmail) {
+        try { await invalidateCompanyCredential(companyName); }
+        finally { throw new StatementEmailError("http_rejection", response.status, sendsStatement); }
+      }
       await invalidateCompanyCredential(companyName);
       const otherCompaniesConnected = listConnectedCompanyNames().length > 0;
       const payload = buildCompanyCredentialInvalidResponse(companyName, {
@@ -1747,6 +1808,7 @@ export async function brcFetch(
       );
     }
 
+    if (guardedEmail) throw new StatementEmailError(response.status < 400 ? "redirect_rejection" : "http_rejection", response.status, sendsStatement);
     if (entraRequestOwner.getStore()) throw new Error("BRC customer request failed.");
     throw new Error(
       `BRC API ${method} ${safePath} failed for "${companyName}": ${response.status} ${response.statusText}. ${text}`
@@ -1754,8 +1816,10 @@ export async function brcFetch(
   }
 
   let parsedBody: unknown;
+  let bodyFormat: "empty" | "json" | "non_json" = "json";
 
   if (!text.trim()) {
+    bodyFormat = "empty";
     parsedBody = {
       message: describeWriteStatusForUser(response.status),
       statusCode: response.status,
@@ -1765,17 +1829,46 @@ export async function brcFetch(
     try {
       parsedBody = JSON.parse(text);
     } catch {
+      bodyFormat = "non_json";
       parsedBody = text;
     }
   }
 
+  if (guardedEmail && (bodyFormat === "non_json" ||
+      (parsedBody && typeof parsedBody === "object" &&
+        (("error" in parsedBody && parsedBody.error) || ("success" in parsedBody && parsedBody.success === false))))) {
+    throw new StatementEmailError("unexpected_response", response.status, sendsStatement);
+  }
+
+  if (expectedResponse === "list") {
+    requireBrcListResponse(bodyFormat === "json" ? parsedBody : undefined, bodyFormat, response, method, safePath, Boolean(authorization));
+  }
+
   if (isWriteHttpMethod(method)) {
+    let returnedRecordId = observeWriteResponse?.({
+      statusCode: response.status, body: bodyFormat === "json" ? parsedBody : undefined,
+      location: response.headers.get("Location"),
+    });
+    if (method === "POST" && safePath === "/v1/cashReceipts") {
+      // Only trust an exact receipt resource Location from this API.
+      const location = response.headers.get("Location");
+      if (location) {
+        try {
+          const resource = new URL(location, `${BRC_API_BASE_URL}${safePath}`);
+          if (resource.origin === new URL(BRC_API_BASE_URL).origin) {
+            returnedRecordId = /^\/v1\/cashReceipts\/(\d+)\/?$/.exec(resource.pathname)?.[1];
+          }
+        } catch { /* Invalid Location is not an accounting identifier. */ }
+      }
+    }
     recordRedAuditEntry({
       companyName,
       method,
       path: safePath,
       requestBody,
       responseBody: parsedBody,
+      returnedRecordId,
+      statusCode: observeWriteResponse ? response.status : undefined,
       outcome: "success",
     });
 

@@ -1,3 +1,4 @@
+import { activateFixtureCompanies } from "./tests/entra_fixture.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomUUID, randomBytes } from "node:crypto";
@@ -16,7 +17,7 @@ test("customer cursors reject another connected owner, tampering and expiry; out
     const store = getConnectionStore().entra;
     for (const owner of [a, b]) {
         await store.createLink(owner);
-        await store.saveCompanies(owner, [{ companyName: "A", apiKey: "synthetic-only-secret", expiresAt: Date.now() + 60_000 }]);
+        await activateFixtureCompanies(store, owner, [{ companyName: "A", apiKey: "synthetic-only-secret", expiresAt: Date.now() + 60_000 }]);
     }
     let calls = 0;
     t.mock.method(globalThis, "fetch", async () => { calls++; return new Response(JSON.stringify({ Items: [{ Id: calls, Name: `synthetic-only-secret ${a.objectId}`, apiKey: "synthetic-only-secret" }], Count: 99 })); });
@@ -43,7 +44,7 @@ test("customer search bounds scans, lists with empty query and binds continuatio
         delete process.env.RED_CONNECT_ENCRYPTION_KEY;
     else
         process.env.RED_CONNECT_ENCRYPTION_KEY = old; });
-    const owner = { tenantId: randomUUID(), objectId: randomUUID() };
+    const owner = { clientId: "test-client", tenantId: randomUUID(), objectId: randomUUID() };
     const oldHttpMode = process.env.RED_CONNECT_HTTP_MODE;
     process.env.RED_CONNECT_HTTP_MODE = "true";
     t.after(() => { if (oldHttpMode === undefined)
@@ -51,7 +52,7 @@ test("customer search bounds scans, lists with empty query and binds continuatio
     else
         process.env.RED_CONNECT_HTTP_MODE = oldHttpMode; });
     await getConnectionStore().entra.createLink(owner);
-    await getConnectionStore().entra.saveCompanies(owner, [{ companyName: "Search Co", apiKey: "search-test-secret", expiresAt: Date.now() + 60_000 }]);
+    await activateFixtureCompanies(getConnectionStore().entra, owner, [{ companyName: "Search Co", apiKey: "search-test-secret", expiresAt: Date.now() + 60_000 }]);
     let calls = 0;
     t.mock.method(globalThis, "fetch", async (input) => {
         calls++;
@@ -81,7 +82,7 @@ test("search_customers queries only the named company and binds the cursor to it
         delete process.env.RED_CONNECT_ENCRYPTION_KEY;
     else
         process.env.RED_CONNECT_ENCRYPTION_KEY = old; });
-    const owner = { tenantId: randomUUID(), objectId: randomUUID() }, other = { ...owner, objectId: randomUUID() };
+    const owner = { clientId: "test-client", tenantId: randomUUID(), objectId: randomUUID() }, other = { ...owner, objectId: randomUUID() };
     const oldHttpMode = process.env.RED_CONNECT_HTTP_MODE;
     process.env.RED_CONNECT_HTTP_MODE = "true";
     t.after(() => { if (oldHttpMode === undefined)
@@ -92,12 +93,12 @@ test("search_customers queries only the named company and binds the cursor to it
     await store.createLink(owner);
     await store.createLink(other);
     const expiresAt = Date.now() + 60_000;
-    await store.saveCompanies(owner, [
+    await activateFixtureCompanies(store, owner, [
         { companyName: "Company A", apiKey: "key-a", expiresAt },
         { companyName: "Company B", apiKey: "key-b", expiresAt },
         { companyName: "Company C", apiKey: "key-c", expiresAt },
     ]);
-    await store.saveCompanies(other, [{ companyName: "Secret Co", apiKey: "secret-owner-b", expiresAt }]);
+    await activateFixtureCompanies(store, other, [{ companyName: "Secret Co", apiKey: "secret-owner-b", expiresAt }]);
     const calls = [];
     let wide = false;
     t.mock.method(globalThis, "fetch", async (input, init) => {
@@ -173,7 +174,7 @@ test("customer fetch uses a linked company, exact ID and safe projection", async
         delete process.env.RED_CONNECT_ENCRYPTION_KEY;
     else
         process.env.RED_CONNECT_ENCRYPTION_KEY = old; });
-    const owner = { tenantId: randomUUID(), objectId: randomUUID() }, other = { ...owner, objectId: randomUUID() };
+    const owner = { clientId: "test-client", tenantId: randomUUID(), objectId: randomUUID() }, other = { ...owner, objectId: randomUUID() };
     const oldHttpMode = process.env.RED_CONNECT_HTTP_MODE;
     process.env.RED_CONNECT_HTTP_MODE = "true";
     t.after(() => { if (oldHttpMode === undefined)
@@ -181,7 +182,7 @@ test("customer fetch uses a linked company, exact ID and safe projection", async
     else
         process.env.RED_CONNECT_HTTP_MODE = oldHttpMode; });
     await getConnectionStore().entra.createLink(owner);
-    await getConnectionStore().entra.saveCompanies(owner, [{ companyName: "Fetch Co", apiKey: "fetch-test-secret", expiresAt: Date.now() + 60_000 }]);
+    await activateFixtureCompanies(getConnectionStore().entra, owner, [{ companyName: "Fetch Co", apiKey: "fetch-test-secret", expiresAt: Date.now() + 60_000 }]);
     let calls = 0;
     t.mock.method(globalThis, "fetch", async (input, init) => {
         calls++;

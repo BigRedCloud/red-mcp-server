@@ -3,6 +3,23 @@
  * Keeps fresh-link / no-reuse guidance consistent across tools, errors, and the connection page.
  */
 
+/** Customer guidance only. The client platform does not determine company access. */
+export function oauthCompanyAccessGuidance(managementUrl: string, platform?: string): string {
+  const reconnectFallback = " If Reconnect isn’t available, you may need to disconnect and reconnect your RED account in those settings.";
+  // Claude's connector settings have no working Reconnect for RED, so give the steps that do work.
+  const settings = platform === "chatgpt"
+    ? "Open [ChatGPT plugin settings](https://chatgpt.com/settings/plugins-settings) and reconnect RED." + reconnectFallback
+    : platform === "claude"
+      ? "Open [Claude connectors](https://claude.ai/customize/connectors/yours), disconnect RED, then connect it again and approve the companies you want to use. RED may then ask you to verify the new connection."
+      : "Open your AI platform’s app or plugin settings and reconnect RED." + reconnectFallback;
+  return [
+    "Can’t see a company you’ve connected? It may be linked to your verified RED account and still need authorisation for this AI session.",
+    `After adding or reconnecting a company in [Manage Companies](${managementUrl}), give fresh explicit OAuth consent before your AI assistant can access it.`,
+    settings,
+    "Disconnecting a company in Manage Companies takes effect immediately and requires no fresh consent.",
+  ].join("\n\n");
+}
+
 export const DO_NOT_REUSE_OLD_CONNECTION_LINK =
   "Do not reuse an old, used, expired, or previously shared secure Red connection link.";
 

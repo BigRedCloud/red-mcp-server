@@ -757,11 +757,10 @@ async function safeListSample(companyName, path) {
         const data = await brcFetch(companyName, path);
         return { ok: true, count: extractListItems(data).length };
     }
-    catch (error) {
+    catch {
         return {
             ok: false,
             count: 0,
-            errorMessage: error instanceof Error ? error.message : "lookup failed",
         };
     }
 }
@@ -774,13 +773,12 @@ async function safeSalesVatSample(companyName) {
         const counted = countActiveSalesVatRates(categories, rates);
         return { ok: true, ...counted };
     }
-    catch (error) {
+    catch {
         return {
             ok: false,
             salesActiveCount: 0,
             totalRatesSampled: 0,
             hasSalesCategory: false,
-            errorMessage: error instanceof Error ? error.message : "lookup failed",
         };
     }
 }
@@ -790,12 +788,11 @@ async function safeSalesAnalysisSample(companyName) {
         const counted = countSalesAnalysisCategories(data);
         return { ok: true, ...counted };
     }
-    catch (error) {
+    catch {
         return {
             ok: false,
             salesAnalysisCount: 0,
             totalCategoriesSampled: 0,
-            errorMessage: error instanceof Error ? error.message : "lookup failed",
         };
     }
 }
@@ -804,10 +801,9 @@ async function safeSettingsSample(loader) {
         const value = await loader();
         return { ok: true, value };
     }
-    catch (error) {
+    catch {
         return {
             ok: false,
-            errorMessage: error instanceof Error ? error.message : "lookup failed",
         };
     }
 }

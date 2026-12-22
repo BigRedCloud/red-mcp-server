@@ -5,6 +5,7 @@ import { redServerConfig } from "../config/server_config.js";
 import { PENDING_CONNECTION_NEVER_EXPIRES_AT, } from "./connection_pending.js";
 import { CosmosConnectionStore } from "./cosmos_connection_store.js";
 import { MemoryConnectionStore } from "./memory_connection_store.js";
+import { getSecurityStorageConfiguration, StorageStartupError } from "./connection_storage_config.js";
 import { FRESH_CONNECTION_LINK_CLAIM_GUIDANCE } from "./connection_wording.js";
 import { issueConnectionRef } from "./connection_ref.js";
 import { revalidateStoredConnectionCompanies } from "./connection_persistence.js";
@@ -14,35 +15,15 @@ const mcpSessionContextStorage = new AsyncLocalStorage();
 let connectionStore = null;
 let connectionStoreInitPromise = null;
 export function getConnectionStoreKind() {
-    const configured = process.env.RED_CONNECT_CONNECTION_STORE?.trim().toLowerCase();
-    if (configured === "cosmos") {
-        return "cosmos";
-    }
-    // Backward compatibility for older deployments.
-    if (configured === "azure-table") {
-        return "cosmos";
-    }
-    return "memory";
-}
-function resolveCosmosConnectionString() {
-    return process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim() || "";
-}
-function resolveCosmosDatabaseId() {
-    return process.env.RED_CONNECT_COSMOS_DATABASE?.trim() || "red-connect";
-}
-function resolveCosmosContainerId() {
-    return process.env.RED_CONNECT_COSMOS_CONTAINER?.trim() || "connections";
+    return getSecurityStorageConfiguration().backend === "memory" ? "memory" : "cosmos";
 }
 /**
  * Safe store label for diagnostics (kind + db/container names only — never the
  * connection string). Example: `cosmos:red-connect/connections` or `memory`.
  */
 export function getConnectionStoreTargetName() {
-    const kind = getConnectionStoreKind();
-    if (kind === "cosmos") {
-        return `cosmos:${resolveCosmosDatabaseId()}/${resolveCosmosContainerId()}`;
-    }
-    return "memory";
+    const config = getSecurityStorageConfiguration();
+    return config.backend === "memory" ? "memory" : `cosmos:${config.database}/${config.container}`;
 }
 export function getDeploymentEnvironmentLabel() {
     const configured = process.env.BRC_DEPLOYMENT_ENV?.trim().toLowerCase();
@@ -59,13 +40,9 @@ export function getConnectionStore() {
     if (connectionStore) {
         return connectionStore;
     }
-    const kind = getConnectionStoreKind();
-    if (kind === "cosmos") {
-        const connectionString = resolveCosmosConnectionString();
-        if (!connectionString) {
-            throw new Error("RED_CONNECT_CONNECTION_STORE=cosmos requires RED_CONNECT_COSMOS_CONNECTION_STRING.");
-        }
-        connectionStore = new CosmosConnectionStore(connectionString, resolveCosmosDatabaseId(), resolveCosmosContainerId());
+    const config = getSecurityStorageConfiguration();
+    if (config.backend !== "memory") {
+        connectionStore = new CosmosConnectionStore(config.backend === "cosmos_managed_identity" ? { endpoint: config.endpoint } : config.connectionString, config.database, config.container);
         return connectionStore;
     }
     connectionStore = new MemoryConnectionStore();
@@ -81,6 +58,27 @@ export async function ensureConnectionStoreInitialized() {
         })();
     }
     await connectionStoreInitPromise;
+}
+export async function initializeSecurityStorageForStartup() {
+    let backend = "unconfigured";
+    try {
+        backend = getSecurityStorageConfiguration().backend;
+        await ensureConnectionStoreInitialized();
+        return { backend, readiness: "ready" };
+    }
+    catch (error) {
+        return {
+            backend: error instanceof StorageStartupError ? error.backend : backend,
+            readiness: "unavailable",
+            reason: error instanceof StorageStartupError ? error.reason : "storage_initialization_failed",
+        };
+    }
+}
+export async function checkSecurityStorageReadiness() {
+    await ensureConnectionStoreInitialized();
+    const store = getConnectionStore();
+    if (store instanceof CosmosConnectionStore)
+        await store.checkReadiness();
 }
 export function runWithMcpSessionContext(context, fn) {
     return mcpSessionContextStorage.run(context, fn);
@@ -227,14 +225,21 @@ export async function claimConnectionCodeForSession(code, sessionId, options) {
     if (!pending.used) {
         throw new ClaimConnectionError("That connection code has not been completed yet. Open the secure Red connection page from your current fresh connection link, submit your company details, then return here and confirm the confirmation code. If that link no longer works, start a fresh company connection to generate a new secure Red connection link.", "not_completed");
     }
+    const normalizedSessionId = sessionId.trim();
+    if (pending.claimSessionId && pending.claimSessionId !== normalizedSessionId) {
+        throw new ClaimConnectionError("Start a new connection in this RED session.", "not_found");
+    }
     const { connectedCompanies, failedCompanies } = await revalidateStoredConnectionCompanies(pending.connectionId);
     if (connectedCompanies.length === 0) {
         throw new ClaimConnectionError(failedCompanies.length > 0
             ? "No companies could be connected because every submitted credential failed validation. Reconnect with current API keys on a fresh secure Red connection link, then confirm the confirmation code again."
             : `No companies were found for that connection code. Submit the secure Red connection page from a fresh connection link first, then confirm the confirmation code again. ${FRESH_CONNECTION_LINK_CLAIM_GUIDANCE}`, "no_companies");
     }
-    const normalizedSessionId = sessionId.trim();
-    await store.bindSessionToConnection(normalizedSessionId, pending.connectionId);
+    const claimed = await store.consumeConfirmationCode(trimmedCode);
+    if (!claimed || claimed.connectionId !== pending.connectionId) {
+        throw new ClaimConnectionError("That connection code is no longer available.", "not_found");
+    }
+    await store.bindSessionToConnection(normalizedSessionId, claimed.connectionId);
     const claimedAt = Date.now();
     if (options?.clientKey) {
         await store.recordClientClaim({
@@ -256,8 +261,6 @@ export async function claimConnectionCodeForSession(code, sessionId, options) {
         console.error("Red telemetry: failed to store connection session id:", error instanceof Error ? error.message : error);
     }
     const connectedCompaniesList = connectedCompanies;
-    // Confirmation codes are one-time use after a successful claim.
-    await store.consumeConfirmationCode(trimmedCode);
     return {
         connectionId: pending.connectionId,
         connectedCompanies: connectedCompaniesList,
@@ -298,6 +301,7 @@ export async function createPendingConnection(sessionId) {
     await getConnectionStore().createPendingConnection({
         connectToken,
         connectionId,
+        claimSessionId: sessionId.trim(),
         expiresAt: PENDING_CONNECTION_NEVER_EXPIRES_AT,
     });
     return { code: connectToken, connectToken, connectionId };

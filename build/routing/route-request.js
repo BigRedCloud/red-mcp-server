@@ -1,7 +1,9 @@
+import { isVerifiedOriginalRequest, ORIGINAL_REQUEST_REQUIRED_MESSAGE } from "./original-request.js";
 /**
  * Request router: classifies a message, issues action routeTokens from the
  * authoritative workflow registry, and continues pending confirmed actions.
  */
+import { rememberConfirmationForRoute } from "../audit/initiating_request.js";
 import { buildUnifiedFindHelpResourcesResponse, } from "../brc-edu/help/unified-help-search.js";
 import { loadCustomerDocsForHelpSearch } from "../brc-edu/customer-docs/customer-docs-index-store.js";
 import { loadFreshdeskArticlesForHelpSearch } from "../brc-edu/freshdesk/freshdesk-help-search.js";
@@ -16,6 +18,12 @@ import { assembleCorrectionGuidance, CASH_PAYMENT_SUPPORTED_EXISTING_RECORD_ACTI
 import { hashRouteMessage, issueActionRouteToken, isIssuedRouteTokenConsumed, logRouteTokenIssued, resolveConnectionIdForRouteToken, validateRouteToken, } from "./route-token.js";
 import { clearPendingAction, getPendingAction, isAffirmativeConfirmation, logPendingActionLookup, logPendingActionRejected, resolvePendingActionScopeKey, savePendingAction, } from "./pending-action.js";
 function guidanceFor(classification) {
+    if (classification.reason === "conflicting_explicit_actions") {
+        return "Ask the user to clarify which action to perform first: the request names conflicting tools or actions. Route each action separately after clarification; do not call transactional tools or issue a routeToken for this mixed request.";
+    }
+    if (classification.reason === "mixed_customer_cash_receipt_actions") {
+        return "Ask the user to clarify which action to perform first: creating customer records or creating cash receipts. Route each action separately after clarification; do not call transactional tools or issue a routeToken for this mixed request.";
+    }
     switch (classification.mode) {
         case "help":
             return [
@@ -155,6 +163,8 @@ async function tryConfirmationContinuation(args) {
         logPendingActionRejected({ reason: "no_pending" });
         return null;
     }
+    if (args.originalRequest && pending.status !== "previewed")
+        return null;
     if (pending.expiresAt <= Date.now()) {
         await clearPendingAction({
             connectionId: resolved.connectionId,
@@ -197,6 +207,8 @@ async function tryConfirmationContinuation(args) {
         connectionId: resolved.connectionId,
         workflow: pending.workflowId,
     });
+    if (validation.ok && args.originalRequest && (validation.payload.companyName !== args.originalRequest.companyName.trim().toLowerCase() || validation.payload.conversationBinding !== args.originalRequest.conversationBinding))
+        return null;
     if (!validation.ok) {
         const reason = validation.reason === "expired"
             ? "expired"
@@ -218,6 +230,7 @@ async function tryConfirmationContinuation(args) {
         });
         return null;
     }
+    rememberConfirmationForRoute(validation.payload.jti, args.message);
     logPendingActionLookup({
         found: true,
         status: pending.status,
@@ -263,22 +276,31 @@ async function tryConfirmationContinuation(args) {
  * Affirmative confirmations reuse a durable pending action when valid.
  */
 export async function routeRequest(message, options) {
+    const classification = classifyRequestIntent(message);
+    const original = options?.originalRequest;
+    const verified = isVerifiedOriginalRequest(original);
+    const sessionIdForOrigin = (options?.sessionId ?? resolveActiveMcpSessionId() ?? getCurrentMcpSessionId() ?? "anonymous").trim() || "anonymous";
+    const mismatched = original !== undefined && (!verified || original.message !== message || original.sessionId !== sessionIdForOrigin || (options?.companyName !== undefined && options.companyName.trim().toLowerCase() !== original.companyName.trim().toLowerCase()));
+    const needsOrigin = classification.mode === "action" || isAffirmativeConfirmation(message);
+    if (mismatched || (options?.requireOriginalRequest && needsOrigin && !verified)) {
+        return { mode: "unknown", cleanedQuery: message, originalMessage: verified ? original.message : "", reason: "original_request_unverified", blockTransactionalTools: true, preferredTools: [], allowCompanyConnectionTool: false, guidance: ORIGINAL_REQUEST_REQUIRED_MESSAGE };
+    }
     const continuation = await tryConfirmationContinuation({
         message,
         sessionId: options?.sessionId,
         connectionId: options?.connectionId,
         clientKey: options?.clientKey,
+        originalRequest: original,
     });
     if (continuation) {
         return continuation;
     }
-    const classification = classifyRequestIntent(message);
     const base = {
         mode: classification.mode,
         cleanedQuery: classification.cleanedQuery,
-        originalMessage: classification.originalMessage,
+        originalMessage: original?.message ?? classification.originalMessage,
         reason: classification.reason,
-        blockTransactionalTools: classification.blockTransactionalTools,
+        blockTransactionalTools: classification.mode === "unknown" ? true : classification.blockTransactionalTools,
         preferredTools: classification.preferredTools,
         allowCompanyConnectionTool: classification.allowCompanyConnectionTool,
         guidance: guidanceFor(classification),
@@ -339,7 +361,9 @@ export async function routeRequest(message, options) {
         const issued = issueActionRouteToken({
             workflow: workflow.name,
             allowedTools: workflow.preferredTools,
-            message: classification.originalMessage || message,
+            message: original?.message ?? (classification.originalMessage || message),
+            originalRequest: original,
+            companyName: options?.companyName,
             sessionId,
             connectionId: resolution.connectionId,
             now: options?.now,
@@ -369,8 +393,8 @@ export async function routeRequest(message, options) {
                 workflowId: workflow.name,
                 allowedTools: workflow.preferredTools,
                 routeToken: issued.routeToken,
-                originalMessage: classification.originalMessage || message,
-                messageHash: hashRouteMessage(classification.originalMessage || message),
+                originalMessage: original?.message ?? (classification.originalMessage || message),
+                messageHash: hashRouteMessage(original?.message ?? (classification.originalMessage || message)),
                 expiresAt: issued.payload.exp,
                 status: "routed",
             });

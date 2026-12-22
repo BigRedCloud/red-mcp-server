@@ -1,4 +1,5 @@
 import { BRC_EDU_ADMIN_UPLOAD_SECRET_QUERY } from "../../edu/brc_edu_upload_store.js";
+import { NEUTRAL_BORDER, NEUTRAL_SURFACE, NEUTRAL_TEXT, } from "../../ui/page_colors.js";
 export const YOUTUBE_VIDEOS_API_PATH = "/internal/brc-edu/youtube/videos";
 export const YOUTUBE_SYNC_API_PATH = "/internal/brc-edu/youtube/sync";
 export const YOUTUBE_VISIBILITY_API_PATH_PREFIX = "/internal/brc-edu/youtube/videos/";
@@ -360,15 +361,15 @@ export function youtubeAdminSectionCss() {
     return `
       tr.youtube-row-excluded {
         opacity: 0.55;
-        background: #f3f4f6;
+        background: ${NEUTRAL_SURFACE};
       }
 
       .youtube-excluded-label {
         display: inline-block;
         padding: 2px 8px;
         border-radius: 999px;
-        background: #e5e7eb;
-        color: #374151;
+        background: ${NEUTRAL_BORDER};
+        color: ${NEUTRAL_TEXT};
         font-size: 12px;
         font-weight: 700;
       }
@@ -376,7 +377,7 @@ export function youtubeAdminSectionCss() {
       #youtube-admin-card img {
         border-radius: 6px;
         object-fit: cover;
-        background: #e5e7eb;
+        background: ${NEUTRAL_BORDER};
       }
 
       .youtube-section {

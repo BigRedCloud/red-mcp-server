@@ -1,3 +1,4 @@
+import { createEntraFixture } from "./entra_fixture.js";
 import { COPILOT_FEDERATED_TOOL_NAMES } from "../copilot_facade.js";
 import assert from "node:assert/strict";
 import test from "node:test";
@@ -5,12 +6,11 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { requiresRouteToken } from "../routing/route-token.js";
 import { COPILOT_INSTRUCTIONS } from "../copilot_diagnostic.js";
-import { getBrcMcpServerInstructions } from "../config/mcp_config.js";
-import { getMaxBatchItems } from "../config/server_config.js";
+import { getHostedBrcMcpServerInstructions } from "../config/mcp_config.js";
 import { getFreePort, startHttpTestServer } from "./http_test_server.js";
-async function connectClient(t, endpoint) {
+async function connectClient(t, endpoint, token) {
     const client = new Client({ name: "profile-routing-test", version: "1.0.0" });
-    const transport = new StreamableHTTPClientTransport(endpoint);
+    const transport = new StreamableHTTPClientTransport(endpoint, { requestInit: { headers: token ? { Authorization: `Bearer ${token}` } : {} } });
     await client.connect(transport);
     t.after(async () => {
         await client.close().catch(() => { });
@@ -19,9 +19,11 @@ async function connectClient(t, endpoint) {
 }
 test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", async (t) => {
     const port = await getFreePort();
-    await startHttpTestServer(t, port, { RED_MCP_TOOL_PROFILE: undefined }, 90_000);
+    const fixture = await createEntraFixture();
+    await startHttpTestServer(t, port, { ...fixture.env, RED_MCP_TOOL_PROFILE: undefined }, 90_000);
+    const publicToken = await fixture.oauthToken(`http://127.0.0.1:${port}`);
     const [{ client: fullClient, transport: fullTransport }, { client: diagnosticClient, transport: diagnosticTransport },] = await Promise.all([
-        connectClient(t, new URL(`http://127.0.0.1:${port}/mcp`)),
+        connectClient(t, new URL(`http://127.0.0.1:${port}/mcp`), publicToken),
         connectClient(t, new URL(`http://127.0.0.1:${port}/mcp/copilot`)),
     ]);
     const [fullResponse, diagnosticResponse] = await Promise.all([
@@ -31,9 +33,9 @@ test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", a
     const fullNames = fullResponse.tools.map((tool) => tool.name).sort();
     const diagnosticNames = diagnosticResponse.tools.map((tool) => tool.name).sort();
     const routeToolName = "brc_route_request";
-    assert.equal(fullNames.length, 159);
-    assert.equal(new Set(fullNames).size, 159);
-    assert.equal(fullClient.getInstructions(), getBrcMcpServerInstructions(getMaxBatchItems(), false));
+    assert.equal(fullNames.length, 158);
+    assert.equal(new Set(fullNames).size, 158);
+    assert.equal(fullClient.getInstructions(), getHostedBrcMcpServerInstructions());
     const instructions = diagnosticClient.getInstructions();
     assert.equal(instructions, COPILOT_INSTRUCTIONS);
     assert.ok(instructions && instructions.length < 1000);
@@ -56,7 +58,7 @@ test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", a
     assert.deepEqual(fetchCustomer.inputSchema.required, ["customerId", "companyName"]);
     for (const tool of diagnosticResponse.tools)
         assert.equal(tool.inputSchema.additionalProperties, false);
-    assert.ok(fullNames.includes(routeToolName));
+    assert.equal(fullNames.includes(routeToolName), false);
     for (const name of [
         "brc_start_company_connection",
         "brc_confirm_company_connection",
@@ -73,7 +75,7 @@ test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", a
     }
     assert.equal(diagnosticNames.includes(routeToolName), false);
     for (const tool of fullResponse.tools.filter(tool => requiresRouteToken(tool.name))) {
-        assert.ok(Object.hasOwn(tool.inputSchema.properties ?? {}, "routeToken"), tool.name);
+        assert.equal(Object.hasOwn(tool.inputSchema.properties ?? {}, "routeToken"), false, tool.name);
     }
     for (const [transport, otherPath] of [
         [fullTransport, "/mcp/copilot"],
@@ -86,11 +88,17 @@ test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", a
                 "content-type": "application/json",
                 accept: "application/json, text/event-stream",
                 "mcp-session-id": transport.sessionId,
+                ...(otherPath === "/mcp" ? { authorization: `Bearer ${publicToken}` } : {}),
             },
             body: JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/list", params: {} }),
         });
-        assert.equal(crossed.status, 400);
-        assert.match(await crossed.text(), /profile mismatch/i);
+        if (otherPath === "/mcp") {
+            assert.equal(crossed.status, 404);
+            assert.match(await crossed.text(), /not found/i);
+        }
+        else {
+            assert.doesNotMatch(await crossed.text(), /brc_create_customer/);
+        }
     }
 });
 test("unknown MCP profile paths fail closed", async (t) => {

@@ -60,9 +60,10 @@ test("how-to question guidance retrieves details with includeImages=true", () =>
     assert.match(response.responseGuidance.format.join(" "), /includeImages=true/i);
     assert.match(response.responseGuidance.autoScreenshots ?? "", /did not explicitly ask for images/i);
 });
-test("screenshots guidance applies even when the user did not ask for images", () => {
+test("screenshots guidance is scoped to help-resource tools even when images were not requested", () => {
     assert.match(AUTO_SCREENSHOT_RETRIEVAL_GUIDANCE, /did not explicitly ask/i);
-    assert.match(getBrcMcpServerInstructions(50, false), /even when the user did not explicitly ask for images/i);
+    assert.match(GET_HELP_RESOURCE_DETAILS_TOOL_DESCRIPTION, /even when the user did not explicitly ask for screenshots/i);
+    assert.doesNotMatch(getBrcMcpServerInstructions(50, false), /screenshot|includeImages/i);
 });
 test("screenshots remain beside steps and are not moved into Sources", () => {
     const screenshotUrl = "https://red.example.com/public/brc-edu/freshdesk-images/1001/token";

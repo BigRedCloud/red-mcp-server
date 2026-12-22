@@ -16,7 +16,10 @@ export function parseCompanyCsv(buffer, strict = false) {
             columns: strict ? (columns) => {
                 if (columns.length !== 2 || columns.filter(c => nameColumns.includes(c)).length !== 1 ||
                     columns.filter(c => keyColumns.includes(c)).length !== 1) {
-                    throw new CompanyInputError("Use a CSV with just the companyName and apiKey columns.");
+                    // Never echo the header row: a file without headers would place a real API key here.
+                    throw new CompanyInputError(columns.length !== 2
+                        ? `The CSV must have exactly 2 columns, companyName and apiKey, but the first row has ${columns.length}. Check the first row is the header row "companyName,apiKey".`
+                        : 'The first row of the CSV must be the header row "companyName,apiKey". Add that header row above your companies and try again.');
                 }
                 return columns;
             } : true,
@@ -25,15 +28,35 @@ export function parseCompanyCsv(buffer, strict = false) {
             ...(strict ? { bom: true, max_record_size: 8192 } : {}),
         });
         if (strict && rows.length > SSO_MAX_COMPANIES) {
-            throw new CompanyInputError("Connect up to five companies at a time. Reduce the number of CSV rows and try again.");
+            throw new CompanyInputError(`The CSV has ${rows.length} companies. Connect up to five companies at a time. Split the file and upload the rest afterwards.`);
         }
         const companies = rows.map(row => ({
             companyName: String(nameColumns.map(c => row[c]).find(v => v != null) ?? "").trim(),
             apiKey: String(keyColumns.map(c => row[c]).find(v => v != null) ?? "").trim(),
         }));
-        if (strict && (!companies.length || companies.some(c => !c.companyName || !c.apiKey ||
-            c.companyName.length > 200 || c.apiKey.length > 4096 || /[\u0000-\u001f\u007f]/.test(c.companyName + c.apiKey)))) {
-            throw new CompanyInputError("Each CSV row needs a company name (up to 200 characters) and an API key (up to 4096 characters).");
+        if (strict) {
+            if (!companies.length)
+                throw new CompanyInputError('The CSV has a header row but no companies. Add one row per company below "companyName,apiKey".');
+            // Row numbers count the header as row 1. Only row numbers are reported, never cell values.
+            const problems = companies.flatMap((c, i) => {
+                const row = i + 2;
+                if (!c.companyName && !c.apiKey)
+                    return [`row ${row} is empty`];
+                if (!c.companyName)
+                    return [`row ${row} is missing a company name`];
+                if (!c.apiKey)
+                    return [`row ${row} is missing an API key`];
+                if (c.companyName.length > 200)
+                    return [`row ${row} has a company name longer than 200 characters`];
+                if (c.apiKey.length > 4096)
+                    return [`row ${row} has an API key longer than 4096 characters`];
+                if (/[\u0000-\u001f\u007f]/.test(c.companyName + c.apiKey))
+                    return [`row ${row} contains hidden control characters`];
+                return [];
+            });
+            if (problems.length) {
+                throw new CompanyInputError(`The CSV could not be used: ${problems.join("; ")}. Each row needs a company name and its API key.`);
+            }
         }
         return companies.filter(c => c.companyName && c.apiKey);
     }
@@ -41,6 +64,6 @@ export function parseCompanyCsv(buffer, strict = false) {
         if (!strict || error instanceof CompanyInputError)
             throw error;
         // csv-parse errors can contain credential-bearing records. Never expose them.
-        throw new CompanyInputError("The CSV could not be read. Check the two columns and quoting, then try again.");
+        throw new CompanyInputError("The CSV could not be read. Save it as a plain CSV (comma separated) with two columns, companyName and apiKey, and put any value containing a comma in double quotes.");
     }
 }

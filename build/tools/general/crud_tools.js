@@ -1,11 +1,13 @@
 import { z } from "zod";
-import { brcFetch, brcJsonRequest, cloneJson, companyNameSchema, getTimestampFromRecord, jsonResponse, } from "../../shared.js";
+import { readCashReceipt } from "../bank-payments/cash_receipt_read.js";
+import { verifyCashReceiptCustomerUpdate } from "../bank-payments/cash_receipt_customer.js";
+import { brcFetch, CashReceiptWriteBlockedError, brcJsonRequest, cloneJson, companyNameSchema, getTimestampFromRecord, jsonResponse, } from "../../shared.js";
 import { enforceTransactionSettingsOrThrow, getCompanyProcessingSettings, loadAndEnforceTransactionSettings, } from "../../guards/company_processing_settings.js";
 import { enforceReferenceSettingsOrThrow, getCompanyReferenceSettings, } from "../../guards/company_reference_settings.js";
-import { buildBankAccountPayload, buildCashReceiptPayload, mergeCashReceiptUpdateFromCurrent, buildCustomerLikePayload, buildMissingCustomerLikeInformationResponse, buildProductPayload, collectMissingCustomerLikeFields, enforceSalesProductLineAnalysisOrThrow, enforceSalesProductLineProductIdOrThrow, normalizeBatchItems, unwrapPayload, SALES_DOCUMENT_PRICE_BASIS_DESCRIPTION, } from "./payloads_tools.js";
+import { buildBankAccountPayload, buildCashReceiptPayload, validateCashReceiptInput, isFiniteCashReceiptLedger, validateCashReceiptUpdateLedger, mergeCashReceiptUpdateFromCurrent, buildCustomerLikePayload, buildMissingCustomerLikeInformationResponse, buildProductPayload, collectMissingCustomerLikeFields, enforceSalesProductLineAnalysisOrThrow, enforceSalesProductLineProductIdOrThrow, normalizeBatchItems, unwrapPayload, SALES_DOCUMENT_PRICE_BASIS_DESCRIPTION, } from "./payloads_tools.js";
 import { assertSalesVatRatesOrThrow, loadSalesVatCategoryContext, } from "../../guards/sales_vat_category.js";
 import { checkCustomerNameEmailMatch } from "../../data_quality/customer_email_check.js";
-import { getMaxBatchItems } from "../../config/server_config.js";
+import { getSalesEntryBatchSize, SALES_ENTRY_BATCH_CEILING, getMaxBatchItems } from "../../config/server_config.js";
 //Removed opening balance fields from payload --> don't prompt customer for customer opening balance because there is no API that will POST it
 const OPENING_BALANCE_FIELD_NAMES = [
     "openingBalance",
@@ -54,7 +56,8 @@ export function registerRawCreateTool(server, toolName, description, path) {
         payload: z
             .record(z.string(), z.unknown())
             .describe("Raw BRC-compatible payload for this endpoint."),
-    }, async ({ companyName, payload }) => {
+        ...(path === "/v1/customers" ? { detailedResponse: z.boolean().optional() } : {}),
+    }, async ({ companyName, payload, detailedResponse }) => {
         let finalPayload = unwrapPayload(payload);
         const openingBalanceIgnored = (path === "/v1/customers" || path === "/v1/suppliers") &&
             hasOpeningBalanceFields(finalPayload);
@@ -111,12 +114,12 @@ export function registerRawCreateTool(server, toolName, description, path) {
                 : "Create request sent to BRC.",
             companyName,
             endpoint: `POST ${path}`,
-            payloadSent: finalPayload,
+            ...(path === "/v1/customers" && !detailedResponse ? {} : { payloadSent: finalPayload }),
             openingBalanceWarning: openingBalanceIgnored
                 ? "Opening balances must be entered directly in Big Red Cloud after the customer/supplier record is created."
                 : undefined,
             dataQualityWarnings: emailNameCheck.status === "warning" ? [emailNameCheck.message] : [],
-            response,
+            response: path === "/v1/customers" && !detailedResponse ? compactWriteRecord(response) : response,
         });
     });
 }
@@ -127,11 +130,17 @@ export function registerRawUpdateTool(server, toolName, description, path, label
         updates: z.record(z.string(), z.unknown()).optional().describe("Fields to merge into the existing record."),
         payload: z.record(z.string(), z.unknown()).optional().describe("Alias for updates."),
     }, async ({ companyName, id, updates, payload: payloadAlias }) => {
-        const current = await brcFetch(companyName, `${path}/${encodeURIComponent(String(id))}`);
+        let mergeUpdates = unwrapPayload((updates ?? payloadAlias ?? {}));
+        if (path === "/v1/cashReceipts") {
+            validateCashReceiptInput(mergeUpdates);
+            await verifyCashReceiptCustomerUpdate(companyName, mergeUpdates);
+        }
+        const receiptRead = path === "/v1/cashReceipts" && !isFiniteCashReceiptLedger(mergeUpdates.ledger)
+            ? await readCashReceipt(companyName, id) : undefined;
+        const current = receiptRead ? receiptRead.record : await brcFetch(companyName, `${path}/${encodeURIComponent(String(id))}`);
         if (!current || typeof current !== "object" || Array.isArray(current)) {
             throw new Error(`Could not read ${label} ${id} before update.`);
         }
-        let mergeUpdates = unwrapPayload((updates ?? payloadAlias ?? {}));
         const openingBalanceIgnored = (path === "/v1/customers" || path === "/v1/suppliers") &&
             hasOpeningBalanceFields(mergeUpdates);
         if (openingBalanceIgnored) {
@@ -150,9 +159,18 @@ export function registerRawUpdateTool(server, toolName, description, path, label
         if (path === "/v1/bankAccounts")
             payload = { ...payload, ...buildBankAccountPayload(payload) };
         if (path === "/v1/cashReceipts") {
+            const currentRecord = current;
+            // A zero GET ledger on a customer receipt may disagree with BRC's list/UI.
+            // Do not carry an unverified zero into a full-record PUT or infer ledger from total.
+            if (!isFiniteCashReceiptLedger(mergeUpdates.ledger) && !receiptRead?.ledgerVerified && currentRecord.ledger === 0 &&
+                Number(currentRecord.total) > 0 &&
+                (Number(currentRecord.customerId) > 0 || Boolean(currentRecord.acCode))) {
+                throw new CashReceiptWriteBlockedError("Cash receipt update stopped: BRC GET returned ledger = 0 for a customer receipt. Verify the ledger using brc_list_cash_receipts or the BRC UI and explicitly supply that verified ledger in updates before retrying. Red will not infer it from total or write an unverified zero.");
+            }
+            validateCashReceiptUpdateLedger(mergeUpdates);
+            delete payload.reference;
             const processingSettings = await getCompanyProcessingSettings(companyName);
             const vatOnCashEnabled = processingSettings.vatOnCashReceiptsEnabled === true;
-            const currentRecord = current;
             const builtCashReceiptPayload = buildCashReceiptPayload(payload, {
                 vatOnCashEnabled,
             });
@@ -177,7 +195,48 @@ export function registerRawUpdateTool(server, toolName, description, path, label
                     : String(error),
             });
         }
-        const verification = await brcFetch(companyName, `${path}/${encodeURIComponent(String(id))}`);
+        let verification;
+        let ledgerVerification;
+        if (path === "/v1/cashReceipts") {
+            // The PUT has already completed. An unavailable verification read must
+            // not turn an accepted write into a reported write failure.
+            let postRead;
+            try {
+                postRead = await readCashReceipt(companyName, id);
+            }
+            catch { /* inconclusive */ }
+            verification = postRead?.record;
+            if (postRead?.ledgerVerified) {
+                const ledger = postRead.record.ledger;
+                ledgerVerification = {
+                    status: ledger === payload.ledger ? "verified" : "mismatch",
+                    expectedLedger: payload.ledger,
+                    ledger,
+                    message: ledger === payload.ledger
+                        ? "The verified ledger matches the ledger sent to BRC."
+                        : "The verified ledger differs from the ledger sent to BRC.",
+                };
+            }
+            else {
+                // Do not present an ambiguous upstream zero as a persisted value.
+                if (verification && typeof verification === "object" && !Array.isArray(verification)) {
+                    verification = { ...verification };
+                    delete verification.ledger;
+                }
+                ledgerVerification = {
+                    status: "inconclusive", expectedLedger: payload.ledger,
+                    message: "BRC accepted the PUT, but RED could not verify the persisted ledger. Do not infer a ledger mismatch from the single-record response.",
+                };
+            }
+            console.error("Cash receipt post-write ledger verification", {
+                id: String(id), status: ledgerVerification.status,
+                singleLedger: isFiniteCashReceiptLedger(postRead?.singleLedger) ? postRead?.singleLedger : undefined,
+                source: postRead?.source,
+            });
+        }
+        else {
+            verification = await brcFetch(companyName, `${path}/${encodeURIComponent(String(id))}`);
+        }
         return jsonResponse({
             message: openingBalanceIgnored
                 ? `${label} updated using merged MCP payload. Opening balance was not changed because opening balances cannot currently be created or updated through Red.`
@@ -190,6 +249,7 @@ export function registerRawUpdateTool(server, toolName, description, path, label
                 : undefined,
             updateResponse,
             verification,
+            ...(ledgerVerification ? { ledgerVerification } : {}),
         });
     });
 }
@@ -236,11 +296,16 @@ export function registerRawDeleteTool(server, toolName, description, path, label
     });
 }
 export function registerRawBatchTool(server, toolName, description, path, itemSchema = z.record(z.string(), z.unknown()), options) {
-    const maxBatchItems = getMaxBatchItems();
+    const salesEntries = path === "/v1/salesEntries";
+    const compactWrites = salesEntries || path === "/v1/customers";
+    const maxBatchItems = salesEntries ? SALES_ENTRY_BATCH_CEILING : getMaxBatchItems();
+    const salesBatchLimitMessage = "Sales entry batches are limited to 100 items; the current HTTP transport has a 100 KiB request limit. Batches above 100 require transport/API validation and are not supported.";
     server.tool(toolName, `${description} Maximum ${maxBatchItems} items per batch request.`, {
         companyName: companyNameSchema,
+        ...(salesEntries ? { batchSize: z.number().int().min(1).max(SALES_ENTRY_BATCH_CEILING, { error: salesBatchLimitMessage }).optional().describe("Maximum item count for this request, not an automatic chunk size. If omitted: BRC_SALES_ENTRY_BATCH_SIZE, then BRC_MAX_BATCH_ITEMS, then fallback 20. Hard ceiling 100. RED never auto-splits requests; preview/confirm each submitted set.") } : {}),
+        ...(compactWrites ? { detailedResponse: z.boolean().optional().describe("Return full payload and BRC response for audit inspection. Default is compact.") } : {}),
         items: z.array(itemSchema).min(1)
-            .max(maxBatchItems)
+            .max(maxBatchItems, salesEntries ? { error: salesBatchLimitMessage } : undefined)
             .describe(`Batch items to process. Maximum ${maxBatchItems} items per request.`),
         ...(options?.exposeConfirmCrAnalysisCategory === false
             ? {}
@@ -258,9 +323,10 @@ export function registerRawBatchTool(server, toolName, description, path, itemSc
                     .optional()
                     .describe(`Applies to every sales invoice/credit note item in this batch. ${SALES_DOCUMENT_PRICE_BASIS_DESCRIPTION}`),
             }),
-    }, async ({ companyName, items, confirmCrAnalysisCategory, priceBasis }) => {
-        if (items.length > maxBatchItems) {
-            throw new Error(`Batch limit exceeded. Red allows a maximum of ${maxBatchItems} items per batch request. Split the work into smaller batches and confirm each batch before sending.`);
+    }, async ({ companyName, items, confirmCrAnalysisCategory, priceBasis, batchSize, detailedResponse }) => {
+        const effectiveLimit = salesEntries ? getSalesEntryBatchSize(batchSize) : maxBatchItems;
+        if (items.length > effectiveLimit) {
+            throw new Error(`Batch limit exceeded. Red allows a maximum of ${effectiveLimit} items per batch request. ${salesEntries ? salesBatchLimitMessage + " " : ""}Split the work into smaller batches and confirm each batch before sending.`);
         }
         let vatOnCashReceiptEnabled = true;
         const transactionWorkflow = TRANSACTION_BATCH_WORKFLOWS[path];
@@ -354,6 +420,8 @@ export function registerRawBatchTool(server, toolName, description, path, itemSc
         const normalizedItems = normalizeBatchItems(path, itemsForNormalization, {
             vatOnCashReceiptEnabled,
         });
+        if (salesEntries && Buffer.byteLength(JSON.stringify(normalizedItems), "utf8") > 90 * 1024)
+            throw new Error("Sales entry payload exceeds the 90 KiB safety bound. Reduce batchSize or line count.");
         const response = await brcJsonRequest(companyName, "PUT", `${path}/batch`, normalizedItems);
         const resultSummary = summarizeBatchResponse(response, normalizedItems);
         return jsonResponse({
@@ -366,9 +434,8 @@ export function registerRawBatchTool(server, toolName, description, path, itemSc
             succeededItemCount: resultSummary.succeededItemCount,
             failedItemCount: resultSummary.failedItemCount,
             failedItems: resultSummary.failedItems,
-            resultItems: resultSummary.resultItems,
-            payloadSent: normalizedItems,
-            response,
+            resultItems: compactWrites && !detailedResponse ? resultSummary.resultItems.map(compactWriteRecord) : resultSummary.resultItems,
+            ...(compactWrites && !detailedResponse ? { detailHint: "Use detailedResponse=true or get tools for full record details. Never retry successful items; reconcile unknown outcomes before retrying." } : { payloadSent: normalizedItems, response }),
         });
     });
 }
@@ -428,4 +495,23 @@ export function extractBatchResultRows(response) {
         return [];
     const result = response.result;
     return Array.isArray(result) ? result : [];
+}
+/** Retain identifiers, status, key amounts and warnings, without repeated source objects. */
+export function compactWriteRecord(value) {
+    if (!value || typeof value !== "object")
+        return { result: value };
+    // Connection failures carry recovery instructions and per-company state.
+    // Preserve the established error contract instead of projecting it as a write result.
+    if (typeof value.errorType === "string")
+        return value;
+    const nested = value.item ?? value.result ?? value.response ?? value;
+    const result = {};
+    for (const key of ["code", "status", "statusCode", "success", "message", "error", "warnings", "needsAuth", "authRequired", "connectionRequired"])
+        if (value[key] !== undefined)
+            result[key] = value[key];
+    if (nested && typeof nested === "object")
+        for (const key of ["id", "code", "acCode", "name", "totalNet", "totalVAT", "total", "reference"])
+            if (nested[key] !== undefined)
+                result[key === "code" && nested !== value ? "recordCode" : key] = nested[key];
+    return Object.keys(result).length ? result : { warning: "BRC returned an unrecognized result; inspect the audit log before retrying." };
 }

@@ -6,7 +6,7 @@ export const CONNECTION_REF_PREFIX = "redconn_";
 export const connectionRefSchema = z
     .string()
     .optional()
-    .describe("Opaque Red connection reference returned by brc_confirm_company_connection. Pass this exact value on every later tool call when the MCP client rotates session ids (for example Vibe/Mistral). Keep reusing the same connectionRef after successful tool calls — do not start a new connection because a lookup returned empty or partial data. It is not an API key and does not contain credentials.");
+    .describe("Optional legacy RED connection reference supplied by a client that already has one. Omit for a normal connected session. Never supply a Big Red Cloud API key in this field.");
 export const CONNECTION_REF_NOT_PASSED_MESSAGE = [
     "Your Red connection may still be active, but Vibe did not pass connectionRef on this tool call.",
     "Use the most recent activeConnectionRef from this chat as connectionRef.",

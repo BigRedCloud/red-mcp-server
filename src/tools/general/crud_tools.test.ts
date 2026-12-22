@@ -22,7 +22,7 @@ test("cash receipt note-only update preserves existing VAT and monetary fields",
     vatTypeId: null,
     totalNet: 5,
     totalVAT: 0,
-    reference: "CR-REF",
+    detailCollection: ["CR-REF", "£250"],
     vatEntries: [],
     acEntries: [],
   };
@@ -56,7 +56,8 @@ test("cash receipt note-only update preserves existing VAT and monetary fields",
   assert.equal(result.vatTypeId, null);
   assert.equal(result.totalNet, 5);
   assert.equal(result.totalVAT, 0);
-  assert.equal(result.reference, "CR-REF");
+  assert.equal("reference" in result, false);
+  assert.deepEqual(result.detailCollection, current.detailCollection);
   assert.deepEqual(result.vatEntries, []);
   assert.deepEqual(result.acEntries, []);
 });

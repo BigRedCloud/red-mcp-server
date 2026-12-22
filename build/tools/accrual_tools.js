@@ -1,5 +1,6 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
-import { brcFetch, brcJsonRequest, companyNameSchema, jsonResponse, textResponse, } from "../shared.js";
+import { brcFetch, brcJsonRequest, companyNameSchema, jsonResponse, } from "../shared.js";
 const accrualIdSchema = z
     .number()
     .int()
@@ -73,8 +74,6 @@ function buildAccrualSummary(args) {
         `Reference: ${args.reference}`,
         `Total: ${args.total}`,
         args.timestamp ? `Timestamp: ${args.timestamp}` : undefined,
-        args.firstDetail ? `Detail 1: ${args.firstDetail}` : undefined,
-        args.secondDetail ? `Detail 2: ${args.secondDetail}` : undefined,
         "",
         args.action === "create"
             ? "If this is correct, confirm that you want to create this accrual."
@@ -140,7 +139,7 @@ export function registerAccrualTools(server) {
             secondDetail,
         });
         if (confirmWrite !== true) {
-            return textResponse(buildAccrualSummary({
+            return publicTextResponse(buildAccrualSummary({
                 companyName,
                 action: "create",
                 ...payload,
@@ -182,7 +181,7 @@ export function registerAccrualTools(server) {
             secondDetail,
         });
         if (confirmWrite !== true) {
-            return textResponse(buildAccrualSummary({
+            return publicTextResponse(buildAccrualSummary({
                 companyName,
                 action: "update",
                 ...payload,
@@ -206,7 +205,7 @@ export function registerAccrualTools(server) {
             .describe("Must be true only after the user explicitly confirms deleting this accrual."),
     }, async ({ companyName, id, timestamp, confirmWrite }) => {
         if (confirmWrite !== true) {
-            return textResponse([
+            return publicTextResponse([
                 "Accrual delete preview — not deleted yet",
                 "",
                 `Company: ${companyName}`,

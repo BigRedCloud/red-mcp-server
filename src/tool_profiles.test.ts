@@ -60,8 +60,8 @@ test("full, default, and Copilot profiles expose the expected descriptors", asyn
   const fullTools = await listRegisteredTools("full");
   const copilotTools = await listRegisteredTools("copilot");
 
-  assert.equal(defaultTools.length, 159);
-  assert.equal(fullTools.length, 159);
+  assert.equal(defaultTools.length, 157);
+  assert.equal(fullTools.length, 157);
   assert.equal(copilotTools.length, 17);
   assert.deepEqual(fullTools, defaultTools, "explicit full profile must not change descriptors");
 
@@ -123,7 +123,7 @@ test("Copilot Read Only exposes the audited 80-tool catalogue without changing d
   const copilotTools = await listRegisteredTools("copilot");
   const copilotReadOnlyTools = await listRegisteredTools("copilot-read-only");
 
-  assert.equal(fullTools.length, 159);
+  assert.equal(fullTools.length, 157);
   assert.equal(copilotTools.length, 17);
   assert.equal(COPILOT_READ_ONLY_TOOL_ALLOWLIST.length, 80);
   assert.equal(copilotReadOnlyTools.length, 80);
@@ -134,8 +134,8 @@ test("Copilot Read Only exposes the audited 80-tool catalogue without changing d
     .digest("hex");
   assert.equal(
     auditedCatalogueHash,
-    "11820efba083f309fce8029d8310e178c5f84fd7d7d903b5379590f4a0dd9fdb",
-    "the 159-tool production catalogue changed; revisit the tool catalogue audit",
+    "1a59973f997802150bbf1a5c6a7f5f65bf643b628980952d8f3cfedb7d6ca75f",
+    "the 157-tool production catalogue changed; revisit the tool catalogue audit",
   );
 
   const expectedNames: string[] = [...COPILOT_READ_ONLY_TOOL_ALLOWLIST].sort();
@@ -201,7 +201,7 @@ test("Copilot Read Only exposes the audited 80-tool catalogue without changing d
   for (const tool of copilotReadOnlyTools) {
     assert.equal(requiresRouteToken(tool.name), false, `${tool.name}: route token`);
     assert.equal(tool.annotations?.destructiveHint, false, `${tool.name}: destructive`);
-    assert.equal(tool.annotations?.openWorldHint, false, `${tool.name}: open world`);
+    assert.equal(tool.annotations?.openWorldHint, ["brc_red_help", "brc_find_help_resources", "brc_get_help_resource_details"].includes(tool.name), `${tool.name}: open world`);
     if (!connectionExceptions.has(tool.name)) {
       assert.equal(tool.annotations?.readOnlyHint, true, `${tool.name}: read-only`);
     }

@@ -67,7 +67,7 @@ for (const kind of ["memory", "cosmos"])
         assert.notEqual(ownerKey(a), ownerKey(sameOidOtherTenant));
         assert.deepEqual(await store.listCompanies(sameOidOtherTenant), []);
         await assert.rejects(store.saveCompanies(sameOidOtherTenant, companies));
-        assert.equal(await store.removeCompany(sameOidOtherTenant, "A"), false);
+        assert.equal(await store.removeCompany(sameOidOtherTenant, "A", await store.captureCompanyGenerations(a)), undefined);
         assert.deepEqual((await store.listCompanies(a)).map(c => c.companyName), ["A", "B"]);
         const legacy = implementation;
         await legacy.saveConnectedCompanies("anonymous-test", companies);
@@ -91,7 +91,7 @@ for (const kind of ["memory", "cosmos"])
     test(`${kind}: public pending requests require owner and consume atomically`, async () => {
         const store = (kind === "memory" ? new MemoryConnectionStore() : cosmosFixture()).entra;
         const owner = { tenantId: randomUUID(), objectId: randomUUID() }, other = { ...owner, objectId: randomUUID() };
-        const handle = await store.createPendingRequest(owner);
+        const handle = await store.createPendingRequest({ ...owner, clientId: "test-client" });
         assert.match(handle, /^req_[A-Za-z0-9_-]{43}$/);
         assert.equal(await store.checkLink(owner, handle, true), false);
         const secret = await store.createLink(owner);
@@ -111,10 +111,13 @@ for (const kind of ["memory", "cosmos"])
 test("pending request original deadline is authoritative and records contain no credentials", async () => {
     let now = 1000;
     const backend = createMemorySsoBackend(), store = new EntraConnectionStore(backend, () => now);
-    const owner = { tenantId: randomUUID(), objectId: randomUUID() }, handle = await store.createPendingRequest(owner);
+    const owner = { tenantId: randomUUID(), objectId: randomUUID() }, handle = await store.createPendingRequest({ ...owner, clientId: "test-client" });
     const records = await backend.list("entra:" + ownerKey(owner));
-    const pending = records.find(r => r.type === "entraPendingRequest");
-    assert.deepEqual(Object.keys(pending).sort(), ["_etag", "connectionId", "expiresAt", "id", "ownerKey", "pk", "ttl", "type", "used"].sort());
+    const pending = records.find(r => r.type === "entraPendingRequestV2");
+    assert.deepEqual(Object.keys(pending).sort(), ["_etag", "clientId", "companyGenerations", "connectionId", "expiresAt", "id", "ownerKey", "pk", "ttl", "type", "used"].sort());
+    assert.deepEqual(pending.companyGenerations, {
+        connectionId: pending.connectionId, expiresAt: pending.expiresAt, entries: [],
+    });
     assert.ok(pending.id.startsWith("request:"));
     for (const value of [handle, owner.tenantId, owner.objectId])
         assert.equal(JSON.stringify(records).includes(value), false);
@@ -141,14 +144,56 @@ for (const kind of ["memory", "cosmos"])
         assert.equal(decodeStoredApiKey(replaced.encryptedSecret), "test-only-replaced");
         assert.equal(replaced.createdAt, before.find(company => company.companyName === "Company B").createdAt);
         assert.deepEqual((await store.listCompanies(a)).map(company => company.companyName.toLowerCase()).sort(), ["company b", "company c"]);
-        assert.equal(await store.removeCompany(a, "Company B"), true);
+        const expected = await store.captureCompanyGenerations(a);
+        assert.ok(await store.removeCompany(a, "Company B", expected));
         assert.deepEqual((await store.listCompanies(a)).map(company => company.companyName), ["Company C"]);
         assert.equal(decodeStoredApiKey((await store.listCompanies(a))[0].encryptedSecret), "test-only-Company C");
-        assert.equal(await store.removeCompany(a, "Company B"), false);
-        assert.equal(await store.removeCompany(a, "company:forged"), false);
-        assert.equal(await store.removeCompany(a, "Company C"), true);
+        assert.equal(await store.removeCompany(a, "Company B", expected), undefined);
+        assert.equal(await store.removeCompany(a, "company:forged", expected), undefined);
+        assert.ok(await store.removeCompany(a, "Company C", expected));
         assert.deepEqual(await store.listCompanies(a), []);
         assert.equal((await store.listCompanies(b)).length, 1);
         assert.equal(decodeStoredApiKey((await store.listCompanies(b))[0].encryptedSecret), "test-only-other");
-        assert.equal(await store.removeCompany(b, "Company C"), false);
+        assert.equal(await store.removeCompany(b, "Company C", expected), undefined);
     });
+test("Cosmos confirmation index permits only one consume across store instances", async () => {
+    const documents = new Map();
+    const key = (pk, id) => JSON.stringify([pk, id]);
+    const container = {
+        items: { async upsert(value) {
+                documents.set(key(value.pk, value.id), structuredClone(value));
+                return {};
+            } },
+        item(id, pk) {
+            return {
+                async read() {
+                    const resource = documents.get(key(pk, id));
+                    if (!resource)
+                        throw { code: 404 };
+                    return { resource: structuredClone(resource) };
+                },
+                async delete() {
+                    if (!documents.delete(key(pk, id)))
+                        throw { code: 404 };
+                    return { statusCode: 204 };
+                },
+            };
+        },
+    };
+    const newStore = () => {
+        const store = new CosmosConnectionStore("AccountEndpoint=https://localhost:8081/;AccountKey=ZmFrZQ==;", "test", "test");
+        store.container = container;
+        return store;
+    };
+    const first = newStore();
+    await first.createPendingConnection({
+        connectToken: "synthetic-start", connectionId: "synthetic-connection",
+        claimSessionId: "synthetic-session", expiresAt: Date.now() + 60_000,
+    });
+    await first.completePendingConnection("synthetic-start");
+    await first.issueConfirmationCode("synthetic-start", "synthetic-confirm");
+    const results = await Promise.all(Array.from({ length: 8 }, () => newStore().consumeConfirmationCode("synthetic-confirm")));
+    assert.equal(results.filter(Boolean).length, 1);
+    assert.equal(results.find(Boolean)?.claimSessionId, "synthetic-session");
+    assert.equal(await newStore().consumeConfirmationCode("synthetic-confirm"), null);
+});

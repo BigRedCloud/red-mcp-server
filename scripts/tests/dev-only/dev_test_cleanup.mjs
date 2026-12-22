@@ -21,7 +21,7 @@ const PROFILE = (process.env.BRC_LEFTOVERS_PROFILE || "all").toLowerCase();
 const PAGE_SIZE = Number(process.env.BRC_LEFTOVERS_PAGE_SIZE || 500);
 const MARKER = process.env.BRC_TEST_MARKER?.trim() || "MCP TEST DEMO LD";
 
-const DEFAULT_TEXT_NEEDLES = ["mcp", "mcp test demo ld", "lauren dwyer", "lauren", "dwyer"];
+const DEFAULT_TEXT_NEEDLES = ["mcp", "mcp test demo ld"];
 const TEXT_NEEDLES = [
   ...DEFAULT_TEXT_NEEDLES,
   ...(process.env.BRC_SEARCH_NEEDLES || "")

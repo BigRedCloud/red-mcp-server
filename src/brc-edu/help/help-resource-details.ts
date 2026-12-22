@@ -1,3 +1,4 @@
+import { formattedPublicContent, publicTextBlock } from "../../public_tool_content.js";
 import type { ContainerClient } from "@azure/storage-blob";
 
 import { loadCustomerDocsForHelpSearch } from "../customer-docs/customer-docs-index-store.js";
@@ -891,7 +892,7 @@ export function helpResourceDetailResponse(
 
   const content: Array<
     | { type: "text"; text: string }
-    | { type: "image"; data: string; mimeType: string }
+    | { type: "image"; data: string; mimeType: string; [formattedPublicContent]: true }
   > = [
     {
       type: "text",
@@ -946,10 +947,11 @@ export function helpResourceDetailResponse(
     }
     content.push({
       type: "image",
+      [formattedPublicContent]: true,
       data: image.data,
       mimeType: image.mimeType,
     });
   }
 
-  return { content };
+  return { content: content.map((part, index) => index > 0 && part.type === "text" ? publicTextBlock(part.text) : part) };
 }

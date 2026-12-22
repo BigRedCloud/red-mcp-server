@@ -3,6 +3,7 @@
  */
 import assert from "node:assert/strict";
 import test from "node:test";
+import { getConfirmationForRoute, peekInitiatingRequestForRoute } from "../audit/initiating_request.js";
 process.env.RED_CONNECT_CONNECTION_STORE = "memory";
 process.env.RED_CONNECT_HTTP_MODE = "true";
 process.env.BRC_ROUTE_TOKEN_SIGNING_SECRET =
@@ -209,6 +210,29 @@ test("affirmative confirmation helpers recognise yes and delete it", () => {
     assert.equal(isAffirmativeConfirmation("undo that"), false);
     assert.equal(isAffirmativeConfirmation("reverse that cash payment"), false);
 });
+for (const message of ["delete it", "delete them", "remove it", "remove them", "get rid of it", "get rid of them"]) {
+    test(`invoice follow-up reuses established workflow: ${message}`, async () => {
+        const sessionId = `invoice-followup-${message}`;
+        const connectionId = `invoice-followup-connection-${message}`;
+        const clientKey = sessionId;
+        const options = { sessionId, connectionId, clientKey };
+        const first = await routeRequest("remove these sales invoices", options);
+        assert.ok(first.routeToken);
+        const scopeKeyHash = resolvePendingActionScopeKey(options);
+        await markPendingActionPreviewed({ connectionId, scopeKeyHash, toolName: "brc_delete_sales_invoice", targetRecordKey: "synthetic-invoice" });
+        const continued = await routeRequest(message, options);
+        assert.equal(continued.workflow, "delete_sales_invoice");
+        assert.equal(continued.confirmationContinuation, true);
+        assert.equal(continued.routeToken, first.routeToken);
+        await clearPendingAction({ connectionId, scopeKeyHash });
+    });
+}
+test("pronoun deletion without an established workflow never issues a deletion token", async () => {
+    for (const message of ["delete them", "remove them", "get rid of them"]) {
+        const result = await routeRequest(message, { sessionId: `no-pending-${message}` });
+        assert.equal(result.routeToken, undefined);
+    }
+});
 test("pending action confirmation continuation reuses routeToken", async () => {
     resetRouteTokenStateForTests({
         signingSecret: process.env[ROUTE_TOKEN_SIGNING_SECRET_ENV],
@@ -243,6 +267,14 @@ test("pending action confirmation continuation reuses routeToken", async () => {
     assert.equal(continued.routeToken, first.routeToken);
     assert.equal(continued.workflow, "delete_customer");
     assert.match(continued.guidance, /Confirmation continuation/i);
+    const validation = await validateRouteTokenForTool(first.routeToken, {
+        toolName: "brc_delete_customer", sessionId, connectionId,
+    });
+    assert.equal(validation.ok, true);
+    if (!validation.ok)
+        throw new Error("Invalid continuation token");
+    assert.equal(getConfirmationForRoute(validation.payload.jti), "delete it");
+    assert.equal(peekInitiatingRequestForRoute(validation.payload.jti), "delete customer ACME");
     await clearPendingAction({ connectionId, scopeKeyHash });
 });
 test("undo after a pending preview is correction planning, not confirmation continuation", async () => {

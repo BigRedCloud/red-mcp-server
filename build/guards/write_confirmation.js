@@ -1,9 +1,14 @@
 import { z } from "zod";
+import { salesInvoiceSalesRepSchema } from "../tools/sales-emails/sales_invoice_sales_rep.js";
+import { logInvoiceDeleteOutcome } from "../telemetry/invoice_delete.js";
+import { verifyCashReceiptCustomerUpdate } from "../tools/bank-payments/cash_receipt_customer.js";
 import { getToolSkillGroup } from "../config/server_config.js";
 import { buildQuoteOrSalesInvoiceDraftDetails } from "./document_draft_details.js";
 import { jsonResponse, runConfirmedWriteWithFailureAudit } from "../shared.js";
-import { applySalesPriceBasisToRawPayload, buildQuoteCreatePayloadFromToolArgs, enforceSalesProductLineProductIdOrThrow, normalizeBatchItems, } from "../tools/general/payloads_tools.js";
+import { applySalesPriceBasisToRawPayload, buildPurchasePayload, buildQuoteCreatePayloadFromToolArgs, buildSimpleSalesEntryPayload, enforceSalesProductLineProductIdOrThrow, normalizeBatchItems, resolveCashReceiptDates, unwrapPayload, validateCashReceiptInput, } from "../tools/general/payloads_tools.js";
 import { buildGenerateSalesInvoiceFromQuotePayload } from "../tools/sales-emails/quotes_tools.js";
+import { PurchaseVatError, purchaseVatClassification, verifyExemptPurchaseCreates } from "./purchase_vat.js";
+import { purchaseUpdatePlan } from "./purchase_update.js";
 import { buildSalesInvoiceGenRefValidationFailureBody, validateGeneratedReferenceSalesInvoicePayload, } from "../tools/sales-emails/sales_invoice_payload_schemas.js";
 import { assertSalesVatRatesOrThrow, loadSalesVatCategoryContext, } from "./sales_vat_category.js";
 /**
@@ -164,6 +169,7 @@ const SUPPLIER_COUNTERPARTY_TOOLS = new Set([
     "brc_create_purchase",
     "brc_create_purchase_gen_ref",
     "brc_batch_purchases",
+    "brc_update_purchase",
 ]);
 const CASH_RECEIPT_COUNTERPARTY_TOOLS = new Set([
     "brc_create_cash_receipt",
@@ -331,6 +337,9 @@ async function validateCounterpartyForWrite(args) {
     if (!kind) {
         return null;
     }
+    if (args.toolName === "brc_update_purchase" &&
+        args.payload.supplierId === undefined && args.payload.acCode === undefined)
+        return null;
     const isBatch = args.toolName.startsWith("brc_batch_");
     const bodies = isBatch && getBatchItems(args.payload).length > 0
         ? getBatchItems(args.payload).map((entry) => extractBatchItemBody(entry))
@@ -340,7 +349,7 @@ async function validateCounterpartyForWrite(args) {
         const label = counterpartyLabel(kind);
         const missingGuidance = kind === "cash_receipt"
             ? [
-                `Ask the user for a customer (customerId/acCode) or an analysis allocation (analysisCategoryId + accountCode, or acEntries) before calling this tool again.`,
+                `For a customer-ledger cash receipt, resolve and supply both customerId and acCode for the same customer. Neither field alone is sufficient. Alternatively, supply an analysis allocation (analysisCategoryId + accountCode, or acEntries) before calling this tool again.`,
                 "Do not invent a customer for an analysed cash receipt.",
             ]
             : [
@@ -506,6 +515,14 @@ function draftFieldsForTool(toolName) {
             "timestamp",
         ];
     }
+    if (toolName === "brc_update_purchase") {
+        return [
+            "company and purchase ID",
+            "exact requested changes and affected analysis line",
+            "supplier and replacement supplier if applicable",
+            "VAT classification, rate, net amount, VAT amount and gross amount",
+        ];
+    }
     if (toolName.startsWith("brc_delete_") || toolName.startsWith("brc_update_")) {
         return [
             "company",
@@ -518,6 +535,7 @@ function draftFieldsForTool(toolName) {
             ...WRITE_DRAFT_FIELDS_COMMON,
             "supplier",
             "purchase reference handling",
+            "VAT classification, rate, net amount, VAT amount and gross amount",
         ];
     }
     if (toolName.includes("quote")) {
@@ -535,7 +553,7 @@ function draftFieldsForTool(toolName) {
         return [
             ...WRITE_DRAFT_FIELDS_COMMON,
             "customer",
-            "sales rep",
+            toolName.includes("sales_invoice") ? "sales rep (optional in Red)" : "sales rep",
             "analysis category and account code",
             ...(toolName.includes("sales_invoice")
                 ? [
@@ -653,7 +671,57 @@ function writeToolEndpoint(toolName) {
  * Quote batch exposes the exact PUT /v1/quotes/batch body from normalizeBatchItems.
  * Generate-invoice-from-quote exposes the exact generateSaleInvoice POST body.
  */
-function buildToolWritePayloadPreview(toolName, args) {
+export function buildToolWritePayloadPreview(toolName, args) {
+    if (toolName === "brc_create_purchase" || toolName === "brc_create_purchase_gen_ref") {
+        const payload = buildPurchasePayload({
+            ...args, supplierId: String(args.supplierId),
+        });
+        return buildWritePayloadPreview({
+            ...payload, vatClassification: purchaseVatClassification(payload.vatTypeId),
+            vatTypeDefaulted: args.vatTypeId === undefined, reference: args.reference,
+            noteProvided: typeof args.note === "string" && args.note.length > 0,
+            descriptionProvided: typeof args.description === "string" && args.description.length > 0,
+        });
+    }
+    if (toolName === "brc_batch_purchases") {
+        const inputs = args.items;
+        const items = normalizeBatchItems("/v1/purchases", inputs);
+        return buildWritePayloadPreview(items.map(({ opCode, item }, index) => {
+            const { vatTypeId, description } = inputs[index]?.item ?? {};
+            return {
+                opCode, item: {
+                    ...item, vatClassification: purchaseVatClassification(item.vatTypeId),
+                    vatTypeDefaulted: vatTypeId === undefined,
+                    noteProvided: typeof item.note === "string" && item.note.length > 0,
+                    descriptionProvided: typeof description === "string" && description.length > 0,
+                },
+            };
+        }));
+    }
+    if (toolName === "brc_update_purchase") {
+        const prepared = purchaseUpdatePlan.getStore();
+        if (prepared)
+            return buildWritePayloadPreview({
+                ...prepared,
+                vatClassification: prepared.vatTypeId === 1 ? "Domestic" : (args.vatTypeId !== undefined && prepared.vatTypeId === args.vatTypeId) ? "VAT Exempt" : undefined,
+                analysisEntryId: args.analysisEntryId,
+                changedFields: ["note", "reference", "description", "analysisCategoryId", "accountCode", "entryDate", "procDate",
+                    "supplierId", "acCode", "bookTranTypeId", "netAmount", "vatRateId", "vatPercentage", "vatTypeId"]
+                    .filter(field => args[field] !== undefined),
+            });
+    }
+    if (toolName === "brc_create_sales_entry") {
+        return buildWritePayloadPreview(buildSimpleSalesEntryPayload({ ...args, ownerId: args.customerId, ownerField: "customerId" }));
+    }
+    if (toolName === "brc_batch_sales_entries")
+        return buildWritePayloadPreview(normalizeBatchItems("/v1/salesEntries", args.items));
+    if (toolName === "brc_create_cash_receipt") {
+        const dates = resolveCashReceiptDates(unwrapPayload(args));
+        if (args.payload && typeof args.payload === "object" && !Array.isArray(args.payload)) {
+            return buildWritePayloadPreview({ ...args, payload: buildWritePayloadPreview({ ...unwrapPayload(args), ...dates }) });
+        }
+        return buildWritePayloadPreview({ ...args, ...dates });
+    }
     if (QUOTE_CREATE_WRITE_TOOLS.has(toolName)) {
         return buildWritePayloadPreview(buildQuoteCreatePayloadFromToolArgs(args));
     }
@@ -692,13 +760,19 @@ export async function requireWriteConfirmation(args) {
             "Red shows what it will post and waits for confirmation.",
             "Passing preflight checks is not confirmation.",
             "",
-            "When a customer or supplier is required, they must be explicitly named or confirmed in the current conversation before any validated preview for posting. Do not reuse a counterparty from an earlier preview without that confirmation.",
-            "Analysed cash receipts that use an analysis allocation (or acEntries) do not require a customer.",
+            ...(requiresCounterpartyConfirmation(args.toolName) ? [
+                "When a customer or supplier is required, they must be explicitly named or confirmed in the current conversation before any validated preview for posting. Do not reuse a counterparty from an earlier preview without that confirmation.",
+                "Analysed cash receipts that use an analysis allocation (or acEntries) do not require a customer.",
+            ] : args.toolName === "brc_update_cash_receipt" ? [
+                "Customer reassignment requires both customerId and acCode verified for the same customer in this company before preview and update. This update uses ordinary preview and confirmWrite; no additional counterparty confirmation flag is required. Note-only updates preserve the current customer.",
+            ] : []),
             "",
             "Red must not invent missing customer phone or customer email values.",
             "",
             "Only call this tool again with confirmWrite: true after the preview has been shown in the current conversation and the user explicitly confirms, for example: \"yes, create it\", \"post it now\", \"confirm\", or an equivalent clear yes.",
-            "When confirmWrite: true is used, confirmCounterpartyExplicit: true must also be true if this tool requires a customer or supplier.",
+            ...(requiresCounterpartyConfirmation(args.toolName) ? [
+                "When confirmWrite: true is used, confirmCounterpartyExplicit: true must also be true if this tool requires a customer or supplier.",
+            ] : []),
             "Do not pass confirmWrite: true in the same turn as the initial create request.",
         ].join("\n"),
         toolName: args.toolName,
@@ -721,11 +795,47 @@ export function wrapWriteToolHandler(toolName, handler) {
         const companyName = typeof args.companyName === "string" ? args.companyName : undefined;
         const rawArgs = args;
         const runGuardsAndHandler = async () => {
+            if (toolName === "brc_create_sales_invoice" || toolName === "brc_batch_sales_invoices") {
+                const invoices = toolName === "brc_create_sales_invoice" ? [rawArgs] : rawArgs.items.map(entry => entry.item ?? entry);
+                for (const [index, invoice] of invoices.entries()) {
+                    const salesRep = salesInvoiceSalesRepSchema.safeParse(invoice);
+                    if (!salesRep.success) {
+                        const prefix = toolName === "brc_batch_sales_invoices" ? `items.${index}.item.` : "";
+                        return jsonResponse(buildSalesInvoiceGenRefValidationFailureBody(companyName ?? "", salesRep.error.issues.map(issue => ({ field: prefix + issue.path.join("."), message: issue.message }))));
+                    }
+                }
+            }
+            if (toolName === "brc_create_cash_receipt" || toolName === "brc_update_cash_receipt") {
+                const input = toolName === "brc_update_cash_receipt"
+                    ? (rawArgs.updates ?? rawArgs.payload ?? {})
+                    : rawArgs;
+                validateCashReceiptInput(unwrapPayload(input));
+                if (toolName === "brc_update_cash_receipt")
+                    await verifyCashReceiptCustomerUpdate(companyName, unwrapPayload(input));
+            }
+            else if (toolName === "brc_batch_cash_receipts" && Array.isArray(rawArgs.items)) {
+                for (const entry of rawArgs.items) {
+                    validateCashReceiptInput(unwrapPayload((entry.item ?? entry.Item ?? entry)));
+                }
+            }
             runSalesDocumentProductIdPreflight(toolName, rawArgs);
             await runSalesDocumentSalesVatPreflight(toolName, companyName, rawArgs);
             const genRefValidationBlock = validateGenRefSalesInvoicePayloadOrRespond(toolName, companyName, rawArgs);
             if (genRefValidationBlock) {
                 return genRefValidationBlock;
+            }
+            if (toolName === "brc_create_purchase" || toolName === "brc_create_purchase_gen_ref" || toolName === "brc_batch_purchases") {
+                const items = toolName === "brc_batch_purchases"
+                    ? rawArgs.items.map(entry => entry.item)
+                    : [rawArgs];
+                try {
+                    await verifyExemptPurchaseCreates(companyName ?? "", items);
+                }
+                catch (error) {
+                    if (!(error instanceof PurchaseVatError))
+                        throw error;
+                    return jsonResponse({ status: "validation_failed", message: error.message });
+                }
             }
             const displayPayload = buildToolWritePayloadPreview(toolName, rawArgs);
             const counterpartyBlock = await validateCounterpartyForWrite({
@@ -755,6 +865,8 @@ export function wrapWriteToolHandler(toolName, handler) {
                 }
                 return handler(args);
             }
+            if (toolName === "brc_delete_sales_invoice")
+                logInvoiceDeleteOutcome("confirmation_missing");
             return requireWriteConfirmation({
                 toolName,
                 companyName,
@@ -776,7 +888,9 @@ export function appendWriteConfirmationDescription(description, toolName) {
     if (toolName &&
         requiresCounterpartyConfirmation(toolName) &&
         !next.includes(COUNTERPARTY_CONFIRMATION_TOOL_SUFFIX.trim())) {
-        next = `${next}${COUNTERPARTY_CONFIRMATION_TOOL_SUFFIX}`;
+        next = `${next}${toolName === "brc_update_purchase"
+            ? " Changing the supplier requires explicit confirmation of the replacement supplier."
+            : COUNTERPARTY_CONFIRMATION_TOOL_SUFFIX}`;
     }
     return next;
 }

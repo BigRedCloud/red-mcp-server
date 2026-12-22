@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { CASH_RECEIPT_REFERENCE_UNSUPPORTED } from "../general/payloads_tools.js";
 const text = (description) => z.string().min(1).describe(description);
 const id = (description) => z.number().int().positive().describe(description);
 const amount = (description) => z.number().positive().describe(description);
@@ -9,7 +10,8 @@ const cashReceiptBase = {
     entryDate: text("Entry date in ISO format."),
     procDate: text("Processing date in ISO format."),
     bookTranTypeId: z.literal(1).describe("Cash Receipt book transaction type id. Must be 1."),
-    reference: z.string().optional(),
+    reference: z.string().refine(() => false, CASH_RECEIPT_REFERENCE_UNSUPPORTED).optional().describe(CASH_RECEIPT_REFERENCE_UNSUPPORTED),
+    detailCollection: z.array(z.string()).optional().describe("Cash Receipt detail lines, including audit or bank-reference text. An empty array clears the lines."),
     discount: z.number().optional(),
 };
 export const cashReceiptAnalysisEntrySchema = z.strictObject({

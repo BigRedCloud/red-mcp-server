@@ -26,7 +26,7 @@ export async function getFreePort() {
 }
 async function probeServerHttpReady(port) {
     try {
-        const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        const response = await fetch(`http://127.0.0.1:${port}/mcp/copilot`, {
             method: "GET",
             signal: AbortSignal.timeout(750),
         });

@@ -65,7 +65,7 @@ function mockBrcValidationFetchForKeys(
   validKeys: Set<string>,
   invalidKeys: Set<string>
 ) {
-  setValidationFetch(async (_input, init) => {
+  setValidationFetch(async (input, init) => {
     const authHeader = String(
       (init?.headers as Record<string, string> | undefined)?.Authorization ?? ""
     );
@@ -80,9 +80,9 @@ function mockBrcValidationFetchForKeys(
       return new Response("Unauthorized", { status: 401 });
     }
 
-    return new Response(JSON.stringify({ Items: [], Count: 0 }), {
-      status: 200,
-    });
+    return Response.json(String(input).endsWith(COMPANY_FINANCIAL_YEAR_VALIDATION_PATH)
+      ? { yearStart: "2026-01-01", yearEnd: "2026-12-31" }
+      : { Items: [], Count: 0 });
   });
 }
 
@@ -160,7 +160,7 @@ test("one invalid API key among multiple companies excludes only that company", 
   assert.equal(outcome.failedCompanies[0]?.reason, "invalid_or_expired_api_key");
   assert.match(
     outcome.failedCompanies[0]?.message ?? "",
-    /could not be validated/i
+    /could not be verified/i
   );
 });
 

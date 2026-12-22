@@ -1,5 +1,6 @@
+import { publicTextResponse } from "../public_tool_content.js";
 import { z } from "zod";
-import { brcFetch, brcJsonRequest, companyNameSchema, jsonResponse, textResponse, } from "../shared.js";
+import { brcFetch, brcJsonRequest, companyNameSchema, jsonResponse, } from "../shared.js";
 const bookTranIdSchema = z
     .number()
     .int()
@@ -10,7 +11,7 @@ const allocationResolverIdSchema = z
     .int()
     .positive()
     .describe("Allocation resolver id to reverse/delete.");
-const allocationResolverUpdateSchema = z.object({
+const allocationResolverUpdateSchema = z.strictObject({
     id: z
         .number()
         .int()
@@ -98,7 +99,7 @@ export function registerAllocationResolverTools(server) {
             allocationResolvers,
         });
         if (confirmWrite !== true) {
-            return textResponse(buildAllocationSummary({
+            return publicTextResponse(buildAllocationSummary({
                 companyName,
                 bookTranId: payload.bookTranId,
                 allocationResolvers: payload.allocationResolvers,
@@ -133,7 +134,7 @@ export function registerAllocationResolverTools(server) {
             .describe("Must be true only after the user explicitly confirms reversing/deleting this allocation."),
     }, async ({ companyName, id, confirmWrite }) => {
         if (confirmWrite !== true) {
-            return textResponse([
+            return publicTextResponse([
                 "Allocation reversal preview — not posted yet",
                 "",
                 `Company: ${companyName}`,

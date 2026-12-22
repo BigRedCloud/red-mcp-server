@@ -15,8 +15,9 @@
  * produced here — unmatched action verbs become unsupported_action.
  */
 import { detectRedHelpCommand, isHowToHelpPhrase, isRedHelpCompanyConnectionQuery, HELP_MODE_PREFERRED_TOOLS, } from "../brc-edu/help/help-mode.js";
-import { resolveActionWorkflow, resolveWorkflowFromMessage, } from "./action-workflow-registry.js";
+import { resolveProseTarget, resolveActionWorkflow, resolveWorkflowFromMessage, resolveExplicitToolIntent, isMixedCustomerCashReceiptRequest, } from "./action-workflow-registry.js";
 import { isCorrectionIntent } from "./correction-intent.js";
+import { maskAssignedFieldValues } from "./field-assignment-text.js";
 const CONNECTION_PATTERNS = [
     /^\s*(?:please\s+)?(?:connect|reconnect)\b.{0,60}\bcompan(?:y|ies)\b/i,
     /^\s*(?:please\s+)?(?:connect|reconnect)\s+(?:my|a|the)\s+compan(?:y|ies)\b/i,
@@ -24,6 +25,7 @@ const CONNECTION_PATTERNS = [
     /\bconnect(?:ion)?\s+(?:link|page)\b/i,
 ];
 const READ_PATTERNS = [
+    /^\s*tell\s+me\s+how\s+many\b/i,
     /^\s*(?:please\s+)?(?:list|show|get|find|fetch|lookup|look\s+up)\b.{0,40}\b(?:customers?|suppliers?|invoices?|quotes?|balances?|transactions?|payments?|receipts?|reports?|bank\s+accounts?)\b/i,
     /^\s*(?:what(?:'s| is)|show\s+me)\b.{0,40}\b(?:balance|turnover|aged\s+debt|outstanding)\b/i,
     /^\s*(?:run|show|get)\b.{0,20}\b(?:report|vat\s+return|trial\s+balance|nominal)\b/i,
@@ -41,6 +43,10 @@ function isConnectionIntent(message) {
     return CONNECTION_PATTERNS.some((pattern) => pattern.test(message.trim()));
 }
 function isReadIntent(message) {
+    // A phrasal deletion verb is not a generic "get" lookup. Help/correction
+    // and conflicting-action detection still run before this check.
+    if (/^\s*(?:please\s+)?get\s+rid\s+of\b/i.test(message))
+        return false;
     return READ_PATTERNS.some((pattern) => pattern.test(message.trim()));
 }
 function isActionIntent(message) {
@@ -57,6 +63,7 @@ function isActionIntent(message) {
 export function classifyRequestIntent(userMessage) {
     const originalMessage = typeof userMessage === "string" ? userMessage : "";
     const trimmed = originalMessage.replace(/^\s+/, "").trim();
+    const routingText = maskAssignedFieldValues(trimmed);
     if (!trimmed) {
         return {
             mode: "unknown",
@@ -68,7 +75,7 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool: false,
         };
     }
-    const redHelp = detectRedHelpCommand(trimmed);
+    const redHelp = detectRedHelpCommand(routingText);
     if (redHelp.isHelpMode) {
         const cleanedQuery = redHelp.cleanedQuery || trimmed;
         const allowCompanyConnectionTool = isRedHelpCompanyConnectionQuery(cleanedQuery);
@@ -82,7 +89,7 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool,
         };
     }
-    if (isHowToHelpPhrase(trimmed)) {
+    if (isHowToHelpPhrase(routingText)) {
         return {
             mode: "help",
             cleanedQuery: trimmed,
@@ -93,7 +100,7 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool: false,
         };
     }
-    if (isConnectionIntent(trimmed)) {
+    if (isConnectionIntent(routingText)) {
         return {
             mode: "connection",
             cleanedQuery: trimmed,
@@ -107,7 +114,7 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool: true,
         };
     }
-    if (isCorrectionIntent(trimmed)) {
+    if (isCorrectionIntent(routingText)) {
         return {
             mode: "correction",
             cleanedQuery: trimmed,
@@ -118,7 +125,15 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool: false,
         };
     }
-    if (isReadIntent(trimmed)) {
+    const explicit = resolveExplicitToolIntent(routingText);
+    if (explicit.conflict || (!explicit.mentioned && resolveProseTarget(routingText).conflict)) {
+        return {
+            mode: "unknown", cleanedQuery: trimmed, originalMessage: trimmed,
+            reason: !explicit.mentioned && isMixedCustomerCashReceiptRequest(routingText) ? "mixed_customer_cash_receipt_actions" : "conflicting_explicit_actions", blockTransactionalTools: true,
+            preferredTools: [], allowCompanyConnectionTool: false,
+        };
+    }
+    if (isReadIntent(routingText) && !explicit.mentioned) {
         return {
             mode: "read",
             cleanedQuery: trimmed,
@@ -129,8 +144,19 @@ export function classifyRequestIntent(userMessage) {
             allowCompanyConnectionTool: false,
         };
     }
-    if (isActionIntent(trimmed)) {
-        const workflow = resolveActionWorkflow(trimmed);
+    if (isActionIntent(routingText)) {
+        const workflow = resolveActionWorkflow(routingText);
+        if (!workflow && isMixedCustomerCashReceiptRequest(routingText) && !resolveWorkflowFromMessage(routingText)) {
+            return {
+                mode: "unknown",
+                cleanedQuery: trimmed,
+                originalMessage: trimmed,
+                reason: "mixed_customer_cash_receipt_actions",
+                blockTransactionalTools: true,
+                preferredTools: [],
+                allowCompanyConnectionTool: false,
+            };
+        }
         if (workflow && workflow.preferredTools.length > 0) {
             return {
                 mode: "action",

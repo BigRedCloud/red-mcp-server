@@ -54,21 +54,20 @@ test("deployment policy is captured independently by full and read-only registra
     ]);
     const fullText = policyText(fullResult);
     const readOnlyText = policyText(readOnlyResult);
+    for (const text of [fullText, readOnlyText]) {
+      assert.doesNotMatch(text, /endpoint profile:|Registered tools:|authorization mode:|Host-signed|operator mode:/i);
+    }
     const capabilities = getCustomerDeploymentCapabilities();
     const availability = (enabled: boolean) => enabled ? "available" : "not available";
 
-    assert.match(fullText, /Current endpoint profile: full/);
-    assert.match(fullText, /Registered tools: 159/);
     assert.match(fullText, /Read and connection operations: available/);
     assert.ok(fullText.includes(`Create operations: ${availability(capabilities.canCreateOrUpdateRecords)}`));
     assert.ok(fullText.includes(`Update operations: ${availability(capabilities.canCreateOrUpdateRecords)}`));
     assert.ok(fullText.includes(`Delete operations: ${availability(capabilities.canDeleteRecords)}`));
     assert.ok(fullText.includes(`Batch-write operations: ${availability(capabilities.canBatchProcessRecords)}`));
     assert.ok(fullText.includes(`Email operations: ${availability(capabilities.canSendEmails)}`));
-    assert.match(fullText, /Route-request orchestration: available/);
+    assert.match(fullText, /Accounting tool selection: direct/);
 
-    assert.match(readOnlyText, /Current endpoint profile: copilot-read-only/);
-    assert.match(readOnlyText, /Registered tools: 80/);
     assert.match(readOnlyText, /Read-only accounting operations: available/);
     assert.match(readOnlyText, /Company connection operations: available/);
     for (const capability of [
@@ -78,7 +77,6 @@ test("deployment policy is captured independently by full and read-only registra
       "Post and allocate operations",
       "Batch-write operations",
       "Email operations",
-      "Route-request orchestration",
     ]) {
       assert.ok(readOnlyText.includes(`${capability}: unavailable on this endpoint`));
     }
@@ -89,8 +87,8 @@ test("deployment policy is captured independently by full and read-only registra
       full.client.callTool({ name: "brc_get_deployment_policy", arguments: {} }),
       readOnly.client.callTool({ name: "brc_get_deployment_policy", arguments: {} }),
     ]);
-    assert.match(policyText(fullAgain), /profile: full[\s\S]*Registered tools: 159/);
-    assert.match(policyText(readOnlyAgain), /profile: copilot-read-only[\s\S]*Registered tools: 80/);
+    assert.equal(policyText(fullAgain), fullText);
+    assert.equal(policyText(readOnlyAgain), readOnlyText);
   } finally {
     await Promise.all([full.close(), readOnly.close()]);
   }

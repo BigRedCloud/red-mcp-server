@@ -1,5 +1,6 @@
-import { round2 } from "../../shared.js";
+import { round2, CashReceiptWriteBlockedError } from "../../shared.js";
 import { validateGeneratedReferenceSalesInvoicePayload } from "../sales-emails/sales_invoice_payload_schemas.js";
+import { salesInvoiceSalesRepPayload } from "../sales-emails/sales_invoice_sales_rep.js";
 export function todayIsoDate() {
     return new Date().toISOString().slice(0, 10);
 }
@@ -190,7 +191,7 @@ export const PLACEHOLDER_PRODUCT_IDS = new Set([0, 1]);
 export const SALES_DOCUMENT_PRODUCT_ID_DESCRIPTION = "Do not invent productId values and do not use productId 0 or 1 as placeholders. productId 0 and 1 are treated as placeholders and are blocked at runtime before preview-before-posting and before posting. If a product line is needed, first call brc_list_products and use a real product from the connected company. If no suitable product exists, ask the user whether to create/select a product, or use a service/non-product line only if the endpoint supports it.";
 export const SALES_DOCUMENT_SALES_VAT_CATEGORY_DESCRIPTION = "Sales invoices must use Sales VAT rates. Purchase/non-Sales VAT rates are blocked before preview-before-posting and before posting, even if the VAT percentage matches.";
 export const SALES_DOCUMENT_BATCH_SAFETY_DESCRIPTION = "Batch sales invoices apply the same safety checks as single sales invoices: productId 0/1 placeholder blocking before preview-before-posting and posting; Sales VAT category validation before preview-before-posting and posting; Gross Price Entry priceBasis handling; CR analysis category confirmation; and counterparty confirmation covering all listed customers. If the batch includes multiple customers, confirming means confirming all listed customers, not just one. Set confirmCrAnalysisCategory=true at batch level only after the user confirms CR sales analysis account codes are intentional. Per item, the BRC \"Note\" field (JSON `note`) defaults to the customer name when omitted (never the product name), and the BRC \"Delivery To\" address (JSON `deliveryTo`) is only included when explicitly provided.";
-export const SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION = "Raw BRC payloads for multi-line sales invoices must use `productTrans[]` (one object per product line). Each product line must include its own nested `acEntries[]` for Sales analysis posting — do not send a top-level `acEntries` array on the invoice. Required header fields include customerId, acCode, entryDate, procDate, saleRepId, saleRepCode, bookTranTypeId, totalNet, totalVAT, total, and unpaid. Red validates line amounts, nested analysis values, qty × unit price (using useTaxInclusiveUnitPrice), and header totals before posting, and returns all validation issues together when the payload does not reconcile. Preview-before-posting still shows what Red will post and waits for confirmation before anything is written to Big Red Cloud.";
+export const SALES_DOCUMENT_RAW_PAYLOAD_STRUCTURE_DESCRIPTION = "Raw BRC payloads for multi-line sales invoices must use `productTrans[]` (one object per product line). Each product line must include its own nested `acEntries[]` for Sales analysis posting — do not send a top-level `acEntries` array on the invoice. Required header fields include customerId, acCode, entryDate, procDate, bookTranTypeId, totalNet, totalVAT, and total. Sales Rep fields are optional; saleRepCode alone does not select a representative. Red validates line amounts, nested analysis values, qty × unit price (using useTaxInclusiveUnitPrice), and header totals before posting, and returns all validation issues together when the payload does not reconcile. Preview-before-posting still shows what Red will post and waits for confirmation before anything is written to Big Red Cloud.";
 export const NOMINAL_MONTHLY_MOVEMENTS_DESCRIPTION = "Month 1–Month 12 nominal figures are period movements for each financial month, not balances. Running balance = opening balance + cumulative monthly movements. Do not describe individual monthly movement values as monthly balances. If the user asks for balances over time, calculate them from opening balance plus cumulative movements, or explain that only movements are available.";
 function readLineProductId(value) {
     if (value === undefined || value === null || value === "") {
@@ -461,14 +462,67 @@ function applyExplicitCashReceiptOptionalTotals(payload, args) {
         payload.totalVAT = round2(asNumber(args.totalVAT));
     }
 }
+export const CASH_RECEIPT_REFERENCE_UNSUPPORTED = "Cash receipts do not support reference in the documented BRC API. Use detailCollection for audit or bank-reference text.";
+export function isFiniteCashReceiptLedger(value) {
+    return typeof value === "number" && Number.isFinite(value);
+}
+export function validateCashReceiptUpdateLedger(updates) {
+    if (updates.ledger !== undefined && !isFiniteCashReceiptLedger(updates.ledger)) {
+        throw new CashReceiptWriteBlockedError("Cash receipt update ledger must be a finite number, including numeric 0 when deliberately supplied. Null, booleans and strings are not valid ledger values.");
+    }
+}
+export function validateCashReceiptInput(args) {
+    if (args.reference !== undefined) {
+        throw new CashReceiptWriteBlockedError(CASH_RECEIPT_REFERENCE_UNSUPPORTED);
+    }
+    if (args.detailCollection !== undefined &&
+        (!Array.isArray(args.detailCollection) || args.detailCollection.some((line) => typeof line !== "string"))) {
+        throw new CashReceiptWriteBlockedError("Cash receipt detailCollection must be an array of strings.");
+    }
+}
+// Explicit CashReceiptDto boundary: never forward tool/session objects.
+const CASH_RECEIPT_FIELDS = [
+    "id", "timestamp", "bookTranTypeId", "customerId", "acCode", "note",
+    "entryDate", "procDate", "total", "discount", "unallocated", "ledger",
+    "detailCollection", "customFields", "acEntries", "vatEntries",
+    "vatTypeId", "totalNet", "totalVat", "totalVAT",
+];
+function cashReceiptFields(source) {
+    const result = {};
+    for (const key of CASH_RECEIPT_FIELDS) {
+        if (source[key] !== undefined)
+            result[key] = source[key];
+    }
+    for (const [key, fields] of [
+        ["acEntries", ["id", "accountCode", "analysisCategoryId", "description", "value"]],
+        ["vatEntries", ["id", "vatRateId", "percentage", "amount"]],
+        ["customFields", ["id", "value"]],
+    ]) {
+        if (Array.isArray(result[key]))
+            result[key] = result[key].map((entry) => {
+                const clean = {};
+                if (isRecord(entry))
+                    for (const field of fields) {
+                        if (entry[field] !== undefined)
+                            clean[field] = entry[field];
+                    }
+                return clean;
+            });
+    }
+    return result;
+}
+export function resolveCashReceiptDates(args) {
+    const entryDate = asString(args.entryDate, todayIsoDate());
+    return { entryDate, procDate: asString(args.procDate, entryDate) };
+}
 export function buildCashReceiptPayload(args, options) {
+    validateCashReceiptInput(args);
     const argsForBuild = sanitizeCashReceiptInput(args, options?.vatOnCashEnabled ?? true);
     const total = round2(asNumber(argsForBuild.total));
-    const entryDate = asString(argsForBuild.entryDate, todayIsoDate());
-    const procDate = asString(argsForBuild.procDate, entryDate);
+    const { entryDate, procDate } = resolveCashReceiptDates(argsForBuild);
     const note = asString(argsForBuild.note ?? argsForBuild.details ?? argsForBuild.description, "Cash receipt");
-    const reference = asString(argsForBuild.reference);
     const discount = round2(asNumber(argsForBuild.discount, 0));
+    const detailCollection = argsForBuild.detailCollection ?? [asString(argsForBuild.description ?? argsForBuild.details ?? argsForBuild.note, "Cash receipt")];
     const rawAcEntries = Array.isArray(argsForBuild.acEntries)
         ? argsForBuild.acEntries
         : [];
@@ -482,19 +536,16 @@ export function buildCashReceiptPayload(args, options) {
     if (hasRawAnalysis) {
         const { payload: _payload, ...cleanArgs } = argsForBuild;
         const payload = {
-            ...cleanArgs,
+            ...cashReceiptFields(cleanArgs),
             id: asNumber(argsForBuild.id, 0),
             bookTranTypeId: asNumber(argsForBuild.bookTranTypeId, 1),
             note,
             entryDate,
             procDate,
             total,
-            reference,
             discount,
             customFields: Array.isArray(argsForBuild.customFields) ? argsForBuild.customFields : [],
-            detailCollection: Array.isArray(argsForBuild.detailCollection)
-                ? argsForBuild.detailCollection
-                : [note],
+            detailCollection,
             acEntries: rawAcEntries.map((entry) => normalizeCashReceiptAcEntry(entry, note)),
             vatEntries: rawVatEntries.map((entry) => normalizeCashReceiptVatEntry(entry)),
         };
@@ -516,7 +567,7 @@ export function buildCashReceiptPayload(args, options) {
             payload.ledger = 0;
         }
         applyExplicitCashReceiptOptionalTotals(payload, argsForBuild);
-        return applyCashReceiptConcurrencyFields(payload, argsForBuild);
+        return cashReceiptFields(applyCashReceiptConcurrencyFields(payload, argsForBuild));
     }
     const analysisCategoryId = argsForBuild.analysisCategoryId !== undefined
         ? asNumber(argsForBuild.analysisCategoryId)
@@ -544,12 +595,11 @@ export function buildCashReceiptPayload(args, options) {
         entryDate,
         procDate,
         total,
-        reference,
         customFields: [],
         discount,
         unallocated: hasFlatAnalysis ? 0 : ledger > 0 ? total : 0,
         ledger,
-        detailCollection: [description],
+        detailCollection,
         acEntries: [],
         vatEntries: [],
     };
@@ -583,7 +633,7 @@ export function buildCashReceiptPayload(args, options) {
         ];
         applyExplicitCashReceiptOptionalTotals(payload, argsForBuild);
     }
-    return applyCashReceiptConcurrencyFields(payload, argsForBuild);
+    return cashReceiptFields(applyCashReceiptConcurrencyFields(payload, argsForBuild));
 }
 /**
  * Builds the Cash Receipt PUT body as:
@@ -594,16 +644,17 @@ export function buildCashReceiptPayload(args, options) {
  * Builder-normalized values are used for keys that were explicitly requested.
  */
 export function mergeCashReceiptUpdateFromCurrent(built, current, requestedUpdates) {
+    validateCashReceiptUpdateLedger(requestedUpdates);
     const id = asNumber(current.id, 0);
     if (id <= 0) {
-        return built;
+        return cashReceiptFields(built);
     }
-    const merged = { ...current, id };
+    const merged = { ...cashReceiptFields(current), id };
     if (typeof current.timestamp === "string" && current.timestamp) {
         merged.timestamp = current.timestamp;
     }
     for (const key of Object.keys(requestedUpdates)) {
-        if (key === "payload" || key === "id" || key === "timestamp") {
+        if (!CASH_RECEIPT_FIELDS.includes(key) || key === "id" || key === "timestamp") {
             continue;
         }
         // Treat undefined as "not supplied" so optional schema keys cannot wipe
@@ -611,14 +662,21 @@ export function mergeCashReceiptUpdateFromCurrent(built, current, requestedUpdat
         if (requestedUpdates[key] === undefined) {
             continue;
         }
-        if (key in built) {
+        if (key === "ledger") {
+            // VAT-disabled CREATE defaults can replace zero with total. An explicit
+            // verified UPDATE ledger must not be replaced by those create defaults.
+            merged[key] = round2(requestedUpdates[key]);
+        }
+        else if (key in built) {
             merged[key] = built[key];
         }
         else {
             merged[key] = requestedUpdates[key];
         }
     }
-    return merged;
+    // BRC CashReceiptDto defines this bank-feed identity. Preserve it from GET only;
+    // customer reallocation must never detach or replace the reconciliation link.
+    return { ...cashReceiptFields(merged), ...(current.plaidTransactionId !== undefined ? { plaidTransactionId: current.plaidTransactionId } : {}) };
 }
 function applyCashReceiptConcurrencyFields(payload, args) {
     if (typeof args.timestamp === "string" && args.timestamp) {
@@ -651,7 +709,7 @@ export function normalizeBatchItems(path, items, options) {
         if (path === "/v1/purchases")
             item = buildPurchasePayload({ ...raw, supplierId: asString(raw.supplierId), acCode: asString(raw.acCode), entryDate: asString(raw.entryDate, todayIsoDate()), procDate: asString(raw.procDate, asString(raw.entryDate, todayIsoDate())), note: asString(raw.note, "Batch purchase"), bookTranTypeId: asNumber(raw.bookTranTypeId, 4), analysisCategoryId: asNumber(raw.analysisCategoryId), accountCode: asString(raw.accountCode), description: asString(raw.description, "Batch purchase"), netAmount: asNumber(raw.netAmount, asNumber(raw.total, 0)), vatRateId: asNumber(raw.vatRateId), vatPercentage: asNumber(raw.vatPercentage, 23) });
         if (path === "/v1/salesEntries")
-            item = buildSimpleSalesEntryPayload({ ...raw, ownerId: asNumber(raw.customerId), ownerField: "customerId", acCode: asString(raw.acCode), entryDate: asString(raw.entryDate, todayIsoDate()), procDate: asString(raw.procDate, asString(raw.entryDate, todayIsoDate())), note: asString(raw.note, "Batch sales entry"), bookTranTypeId: asNumber(raw.bookTranTypeId, 5), analysisCategoryId: asNumber(raw.analysisCategoryId), accountCode: asString(raw.accountCode), description: asString(raw.description, "Batch sales entry"), netAmount: asNumber(raw.netAmount, asNumber(raw.total, 0)), vatRateId: asNumber(raw.vatRateId), vatPercentage: asNumber(raw.vatPercentage, 23) });
+            item = buildSimpleSalesEntryPayload({ ...raw, ownerId: raw.customerId, ownerField: "customerId" });
         if (path === "/v1/salesInvoices") {
             const { priceBasis, confirmCrAnalysisCategory: _confirmCr, ...invoiceBody } = raw;
             const normalized = applySalesPriceBasisToRawPayload(invoiceBody, priceBasis === "net" || priceBasis === "gross" ? priceBasis : undefined);
@@ -685,6 +743,10 @@ export function normalizeBatchItems(path, items, options) {
     });
 }
 export function buildPurchasePayload(args) {
+    if ((args.vatTypeId ?? 1) !== 1 && (args.vatPercentage !== 0 ||
+        !Number.isSafeInteger(args.vatRateId) || args.vatRateId <= 0 || !Number.isFinite(args.netAmount))) {
+        throw new Error("VAT Exempt requires a valid zero-percent purchase rate and finite net amount.");
+    }
     const net = round2(args.netAmount);
     const vat = round2(net * (args.vatPercentage / 100));
     const total = round2(net + vat);
@@ -714,7 +776,7 @@ export function buildPurchasePayload(args) {
         isDiscrepancyAccepted: false,
         netGoods: 0,
         netServices: 0,
-        vatTypeId: 1,
+        vatTypeId: args.vatTypeId ?? 1,
         totalNet: net,
         totalVAT: vat,
         id: 0,
@@ -756,7 +818,7 @@ export function buildSalesInvoicePayload(args) {
         vat = round2(calculatedNet * (args.vatPercentage / 100));
         total = round2(calculatedNet + vat);
     }
-    const { saleRepId, saleRepCode } = requireSalesRepFields(args.saleRepId, args.saleRepCode);
+    const salesRep = salesInvoiceSalesRepPayload(args);
     const resolvedReference = args.reference ?? args.ourReference ?? args.yourReference;
     const resolvedNote = resolveSalesDocumentNote(args.note, args.customerName);
     const deliveryTo = normaliseDeliveryTo(args.deliveryTo);
@@ -788,8 +850,7 @@ export function buildSalesInvoicePayload(args) {
             },
         ],
         quoteId: 0,
-        saleRepId,
-        saleRepCode,
+        ...salesRep,
         useTaxInclusiveUnitPrice: isGross,
         customerId: args.customerId,
         details: null,
@@ -800,7 +861,7 @@ export function buildSalesInvoicePayload(args) {
         // entry behaviour); fall back to Domestic (1) only when it is missing.
         // NOTE: this only sets the document VAT type. It deliberately does NOT
         // change VAT rate / VAT percentage selection. TODO: VAT-rate calculation
-        // driven by VAT type should wait for Khoa's extracted BRC logic.
+        // driven by VAT type should wait for extracted BRC logic.
         vatTypeId: resolveSalesInvoiceVatTypeId(args.customerVatType),
         totalNet: calculatedNet,
         totalVAT: vat,
@@ -826,6 +887,8 @@ export function buildSalesInvoicePayload(args) {
     return payload;
 }
 export function buildSalesCreditNotePayload(args) {
+    // Credit-note requirements are unchanged by the invoice-only optionality change.
+    requireSalesRepFields(args.saleRepId, args.saleRepCode);
     const base = buildSalesInvoicePayload({ ...args, quantity: Math.abs(args.quantity), netAmount: Math.abs(args.netAmount) });
     const net = -round2(Math.abs(args.netAmount));
     const vat = -round2(Math.abs(args.netAmount) * (args.vatPercentage / 100));
@@ -860,46 +923,42 @@ export function buildSalesCreditNotePayload(args) {
     return base;
 }
 export function buildSimpleSalesEntryPayload(args) {
+    if (!Number.isFinite(args.netAmount))
+        throw new Error("netAmount must be finite.");
     const net = round2(args.netAmount);
-    const vat = round2(net * (args.vatPercentage / 100));
+    if ((args.vatRateId === undefined) !== (args.vatPercentage === undefined))
+        throw new Error("Legacy vatRateId and vatPercentage must be supplied together.");
+    if (args.vatLines !== undefined && (args.vatRateId !== undefined || args.vatPercentage !== undefined))
+        throw new Error("Supply vatLines or legacy VAT fields, not both.");
+    const lines = args.vatLines ?? (args.vatRateId !== undefined && args.vatPercentage !== undefined
+        ? [{ vatRateId: args.vatRateId, vatPercentage: args.vatPercentage, netAmount: args.netAmount }] : []);
+    if (!lines.length && net !== 0)
+        throw new Error("Nonzero entries require VAT allocations, including a zero-rate allocation when applicable.");
+    for (const line of lines) {
+        if (!Number.isSafeInteger(line.vatRateId) || line.vatRateId <= 0 || !Number.isFinite(line.vatPercentage) || !Number.isFinite(line.netAmount))
+            throw new Error("Invalid VAT line.");
+    }
+    if (Math.abs(round2(lines.reduce((sum, line) => sum + round2(line.netAmount), 0)) - net) > 0.005)
+        throw new Error("VAT-line net amounts must reconcile to netAmount.");
+    const vat = round2(lines.reduce((sum, line) => sum + round2(round2(line.netAmount) * line.vatPercentage / 100), 0));
     const total = round2(net + vat);
+    if (![net, vat, total].every(Number.isFinite))
+        throw new Error("Sales entry amounts exceed the supported finite range.");
+    for (const [key, expected] of Object.entries({ totalNet: net, totalVAT: vat, total })) {
+        const supplied = args[key];
+        if (supplied !== undefined && (!Number.isFinite(supplied) || Math.abs(supplied - expected) > 0.005))
+            throw new Error(key + " does not reconcile to VAT lines.");
+    }
+    const hasAnalysis = args.analysisCategoryId !== undefined || args.accountCode !== undefined;
+    if ((net !== 0 || hasAnalysis) && (!Number.isSafeInteger(args.analysisCategoryId) || args.analysisCategoryId <= 0 || !args.accountCode?.trim()))
+        throw new Error("Analysis category and account code are required together for nonzero entries.");
     return {
-        [args.ownerField]: args.ownerId,
-        unallocated: total,
-        unpaid: total,
-        detailCollection: [],
-        acEntries: [
-            {
-                id: 0,
-                accountCode: args.accountCode,
-                analysisCategoryId: args.analysisCategoryId,
-                description: args.description,
-                value: net,
-            },
-        ],
-        vatEntries: [
-            {
-                id: 0,
-                vatRateId: args.vatRateId,
-                percentage: args.vatPercentage,
-                amount: net,
-            },
-        ],
-        postponedAccounting: false,
-        isDiscrepancyAccepted: false,
-        netGoods: 0,
-        netServices: 0,
-        vatTypeId: 1,
-        totalNet: net,
-        totalVAT: vat,
-        id: 0,
-        bookTranTypeId: args.bookTranTypeId,
-        acCode: args.acCode,
-        note: args.note,
-        entryDate: args.entryDate,
-        procDate: args.procDate,
-        total,
-        customFields: [],
+        [args.ownerField]: args.ownerId, unallocated: total, unpaid: total, detailCollection: [],
+        acEntries: hasAnalysis ? [{ id: 0, accountCode: args.accountCode, analysisCategoryId: args.analysisCategoryId, description: args.description ?? "", value: net }] : [],
+        vatEntries: lines.map(line => ({ id: 0, vatRateId: line.vatRateId, percentage: line.vatPercentage, amount: round2(line.netAmount) })),
+        postponedAccounting: false, isDiscrepancyAccepted: false, netGoods: 0, netServices: 0, vatTypeId: 1,
+        totalNet: net, totalVAT: vat, id: 0, bookTranTypeId: args.bookTranTypeId, acCode: args.acCode, note: args.note,
+        entryDate: args.entryDate, procDate: args.procDate, total, customFields: [],
     };
 }
 /**

@@ -3,6 +3,10 @@ export type StoredCompanyCredential = {
   connectionId: string;
   companyName: string;
   credentialType: "apiKey";
+  companyId?: string;
+  copilotClientId?: string;
+  authorizationId?: string;
+  approvalProof?: string;
   encryptedSecret: string;
   expiresAt: number;
   createdAt: number;
@@ -32,6 +36,7 @@ export type PendingConnectionRecord = {
    * Distinct from `connectToken`. Absent on incomplete / legacy records.
    */
   confirmationCode?: string;
+  claimSessionId?: string;
 };
 
 export type CompanyCredentialInput = {
@@ -111,6 +116,7 @@ export interface ConnectionStore {
     code?: string;
     connectionId: string;
     expiresAt: number;
+    claimSessionId?: string;
   }): Promise<void>;
 
   /** Unused connect-page token only. */

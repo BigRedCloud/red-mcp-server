@@ -9,7 +9,7 @@ export function registerCompanySetupTools(server:ServerType){
 
 server.tool(
     "brc_get_company_setup_config",
-    "Gets full BRC company setup configuration, including general details, financial year, reference settings, and processing options.",
+    "Returns selected Big Red Cloud company setup fields for the company, including its financial year and available reference and processing settings.",
     { companyName: companyNameSchema },
     async ({ companyName }) => {
       const data = await brcFetch(companyName, "/v1/companySetupConfig");

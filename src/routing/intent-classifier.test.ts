@@ -5,6 +5,94 @@ import { classifyRequestIntent } from "./intent-classifier.js";
 import { routeRequest } from "./route-request.js";
 import type { SyncedFreshdeskArticle } from "../brc-edu/freshdesk/freshdesk-sync-service.js";
 
+test("receipt update wording identifies intent without inventing a record ID", () => {
+  for (const message of ["Change only the note on the receipt you just created", "Update the cash receipt", "Update the receipt", "Update cash receipt 604700741 note", "Update the cash receipt you just created"]) {
+    assert.equal(classifyRequestIntent(message).workflow?.name, "update_cash_receipt", message);
+  }
+  for (const message of ["Create a customer Cash Receipts Ltd", "Update the customer receipt preference", "Update the receipt email template", "Update the receipt for a supplier purchase", "Show the receipt you just created"]) {
+    assert.notEqual(classifyRequestIntent(message).workflow?.name, "update_cash_receipt", message);
+  }
+});
+
+test("customer modifier does not steal cash receipt routing, including article quantities", () => {
+  for (const [message, workflow, tool] of [
+    ["Create the 11 new Turbo customer cash receipts for July as previewed", "batch_cash_receipts", "brc_batch_cash_receipts"],
+    ["Create 11 Turbo customer cash receipts", "batch_cash_receipts", "brc_batch_cash_receipts"],
+    ["Create a Turbo customer cash receipt", "create_cash_receipt", "brc_create_cash_receipt"],
+    ["Create a cash receipt and customer code is CRL", "create_cash_receipt", "brc_create_cash_receipt"],
+    ["Create a customer Cash Receipts Ltd with code CRL", "create_customer", "brc_create_customer"],
+    ["Create customer Cash Receipts Limited", "create_customer", "brc_create_customer"],
+    ['Create a customer named "Customer and Cash Receipts Ltd" with code CRL', "create_customer", "brc_create_customer"],
+    ["Create 11 customer cash receipts", "batch_cash_receipts", "brc_batch_cash_receipts"],
+    ["Update the Turbo customer cash receipt", "update_cash_receipt", "brc_update_cash_receipt"],
+    ["Create the 11 new Turbo customers", "batch_customers", "brc_batch_customers"],
+    ["Create a Turbo customer", "create_customer", "brc_create_customer"],
+    ["Create the 11 Turbo customer cash receipts. Use brc_create_cash_receipt", "create_cash_receipt", "brc_create_cash_receipt"],
+    ["Create a Turbo customer cash receipt. Use brc_create_customer", "create_customer", "brc_create_customer"],
+  ]) {
+    const result = classifyRequestIntent(message);
+    assert.equal(result.workflow?.name, workflow, message);
+    assert.deepEqual(result.preferredTools, [tool], message);
+  }
+});
+
+test("explicit supported cash-receipt tool wins over incidental identity nouns or absent business phrases", async () => {
+  for (const message of [
+    'Use brc_create_cash_receipt with customer identity customerId: 28116827, acCode: RTT001, total: 5; preview only.',
+    'Show me the customer identity preview for brc_create_cash_receipt with customerId 28116827.',
+    'brc_create_cash_receipt {"customerId":28116827,"acCode":"RTT001","note":"create customer"}',
+    'Use brc_create_cash_receipt; do not create a customer.',
+    'Create a cash receipt using brc_create_cash_receipt; do not create a customer.',
+    'Create a customer cash receipt using brc_create_cash_receipt.',
+    'Prepare a €5 cash receipt for RTT001 in Company B, preview only.',
+  ]) {
+    const classified = classifyRequestIntent(message);
+    assert.equal(classified.workflow?.name, "create_cash_receipt", message);
+    const routed = await routeRequest(message);
+    assert.equal(routed.workflow, "create_cash_receipt", message);
+    assert.deepEqual(routed.allowedTools, ["brc_create_cash_receipt"]);
+    assert.ok(routed.routeToken);
+  }
+  assert.equal(classifyRequestIntent("Create a customer with code RTT001").workflow?.name, "create_customer");
+});
+
+test("conflicting explicit tools or a contradictory direct action never issue route tokens", async () => {
+  for (const message of [
+    "Use brc_create_cash_receipt and brc_create_customer",
+    "Use brc_create_cash_receipt or brc_update_cash_receipt",
+    "Create a customer and a cash receipt. Use brc_create_customer",
+    "Create a customer Cash Receipts Ltd with code CRL. Use brc_create_cash_receipt",
+    "Use brc_create_cash_receipt and then delete a customer",
+  ]) {
+    const classified = classifyRequestIntent(message);
+    assert.equal(classified.reason, "conflicting_explicit_actions", message);
+    assert.equal(classified.blockTransactionalTools, true);
+    assert.deepEqual(classified.preferredTools, []);
+    const routed = await routeRequest(message);
+    assert.equal(routed.routeToken, undefined);
+    assert.match(routed.guidance, /clarify which action to perform first/);
+  }
+});
+
+test("mixed customer creation and cash receipt requests require clarification without tokens", async () => {
+  for (const message of [
+    "Create a customer and a cash receipt",
+    "Create a cash receipt and a customer",
+    "Create a customer and then post customer cash receipts",
+    "Create a customer Cash Receipts Ltd with code CRL and create a cash receipt",
+  ]) {
+    const classification = classifyRequestIntent(message);
+    assert.equal(classification.mode, "unknown", message);
+    assert.equal(classification.reason, "mixed_customer_cash_receipt_actions", message);
+    assert.equal(classification.blockTransactionalTools, true);
+    assert.deepEqual(classification.preferredTools, []);
+    const routed = await routeRequest(message);
+    assert.equal(routed.routeToken, undefined);
+    assert.equal(routed.blockTransactionalTools, true);
+    assert.match(routed.guidance, /clarify which action to perform first/);
+  }
+});
+
 test("classify: add a customer → action", () => {
   const result = classifyRequestIntent("add a customer");
   assert.equal(result.mode, "action");
@@ -74,6 +162,25 @@ test("classify: post this purchase → action", () => {
 
 test("classify: update this supplier → action", () => {
   assert.equal(classifyRequestIntent("update this supplier").mode, "action");
+});
+
+for (const verb of ["delete", "remove", "get rid of"]) {
+  for (const object of ["this invoice", "these invoices", "the sales invoice", "those sales invoices"]) {
+    for (const prefix of ["", "please ", "could you please "]) {
+      test(`classify deletion phrase: ${prefix}${verb} ${object}`, () => {
+        const result = classifyRequestIntent(`${prefix}${verb} ${object}`);
+        assert.equal(result.mode, "action");
+        assert.deepEqual(result.preferredTools, ["brc_delete_sales_invoice"]);
+      });
+    }
+  }
+}
+
+test("get invoice stays read; reverse/cancel never imply invoice deletion", () => {
+  assert.equal(classifyRequestIntent("get this invoice").mode, "read");
+  assert.equal(classifyRequestIntent("reverse these invoices").mode, "correction");
+  assert.equal(classifyRequestIntent("cancel these invoices").mode, "unknown");
+  assert.equal(classifyRequestIntent("how do I get rid of these invoices").mode, "help");
 });
 
 test("classify: delete this invoice → action", () => {

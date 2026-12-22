@@ -134,35 +134,37 @@ test("cosmos telemetry merge document builder never drops client id on session p
     assert.equal(fixed.telemetryClientId, clientId.toLowerCase());
     assert.equal(fixed.connectionSessionId, sessionId.toLowerCase());
 });
-const cosmosConnectionString = process.env.RED_CONNECT_COSMOS_CONNECTION_STRING?.trim() || "";
-test("cosmos save/load preserves both telemetry ids across session update", { skip: !cosmosConnectionString }, async () => {
-    const previousStore = process.env.RED_CONNECT_CONNECTION_STORE;
-    process.env.RED_CONNECT_CONNECTION_STORE = "cosmos";
-    try {
+for (const fallback of [false, true]) {
+    test(`Cosmos adapter preserves telemetry ids across session update (${fallback ? "patch failure fallback" : "patch"}), without Azure`, async () => {
         const { CosmosConnectionStore } = await import("../auth/cosmos_connection_store.js");
-        const database = process.env.RED_CONNECT_COSMOS_DATABASE?.trim() || "red-connect";
-        const container = process.env.RED_CONNECT_COSMOS_CONTAINER?.trim() || "connections";
-        const store = new CosmosConnectionStore(cosmosConnectionString, database, container);
-        await store.initialize();
-        const connectionId = uniqueId("cosmos-tel");
-        const clientId = randomUUID();
-        const sessionId = randomUUID();
-        await store.saveConnectionTelemetry(connectionId, {
-            telemetryClientId: clientId,
-        });
-        await store.saveConnectionTelemetry(connectionId, {
-            connectionSessionId: sessionId,
-        });
+        const store = new CosmosConnectionStore("AccountEndpoint=https://cosmos.example.invalid/;AccountKey=dGVzdC1vbmx5LWtleQ==;", "unit-database", "unit-container");
+        const documents = new Map();
+        // Replace only the Azure container boundary; exercise RED's real adapter.
+        store.container = {
+            item: (id, pk) => ({
+                read: async () => ({ resource: documents.get(`${pk}/${id}`) }),
+                patch: async (ops) => {
+                    const document = documents.get(`${pk}/${id}`);
+                    if (!document)
+                        throw { code: 404 };
+                    if (fallback)
+                        throw { code: 503 };
+                    for (const op of ops)
+                        document[op.path.slice(1)] = op.value;
+                },
+            }),
+            items: { upsert: async (document) => {
+                    documents.set(`${document.pk}/${document.id}`, structuredClone(document));
+                } },
+        };
+        const connectionId = "unit-telemetry-connection";
+        const clientId = "AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA";
+        const sessionId = "BBBBBBBB-BBBB-4BBB-8BBB-BBBBBBBBBBBB";
+        await store.saveConnectionTelemetry(connectionId, { telemetryClientId: clientId });
+        await store.saveConnectionTelemetry(connectionId, { connectionSessionId: sessionId });
         const loaded = await store.getConnectionTelemetry(connectionId);
         assert.equal(loaded?.telemetryClientId, clientId.toLowerCase());
         assert.equal(loaded?.connectionSessionId, sessionId.toLowerCase());
-    }
-    finally {
-        if (previousStore === undefined) {
-            delete process.env.RED_CONNECT_CONNECTION_STORE;
-        }
-        else {
-            process.env.RED_CONNECT_CONNECTION_STORE = previousStore;
-        }
-    }
-});
+        assert.equal(await store.getConnectionTelemetry("another-connection"), null);
+    });
+}
