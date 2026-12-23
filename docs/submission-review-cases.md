@@ -1,6 +1,6 @@
 # ChatGPT reviewer cases
 
-Use the dedicated review company and synthetic accounting records. Set up the MCP connection with mixed auth and automatic registration. Run Product guidance while signed out. Ask "Connect my companies" and verify `brc_start_company_connection` prompts for RED read access. Sign in with Microsoft on the hosted management page. Link the test company and approve access with the combined button, or approve access for already linked companies. A subsequent private read should use the granted read access. Seed customer `REVIEW01` with a known ID. Reserve `REVIEW1` for the preview test.
+Use the dedicated review company and synthetic accounting records. Set up the MCP connection with OAuth and automatic registration. Hosted `/mcp` asks for sign-in before any tool can run. Sign in with a Microsoft work or school account or a one-time email code. Link the test company and approve access with the combined button, or approve access for already linked companies. The approval page shows the access the client asked for, normally read and write. If connection verification is enabled, send **Get my RED connection challenge** and enter the challenge on Manage Companies before running the cases, including Product guidance. Seed customer `REVIEW01` with a known ID. Reserve `REVIEW1` for the preview test.
 
 ## Positive cases
 
@@ -8,7 +8,7 @@ Use the dedicated review company and synthetic accounting records. Set up the MC
 | --- | --- | --- | --- |
 | Customer list | List my customers. | `brc_list_customers` | Shows customer names, account codes and accounting IDs. |
 | Customer detail | Show the business contact details for the test customer with ID [seeded ID]. | `brc_get_customer` | Shows the selected customer's business contact details from the test company. |
-| Product guidance | How do I create an invoice? | `brc_red_help` | Explains the product workflow while signed out. No OAuth prompt or accounting change. |
+| Product guidance | How do I create an invoice? | `brc_red_help` | Explains the product workflow. No accounting record is read or changed. |
 | Settings lookup | Does this company automatically generate quote references? | `brc_get_company_reference_settings` | Reports the configured quote reference mode, including Unknown if unavailable. |
 | Customer create preview | Create customer REVIEW1 named Review Company. | `brc_create_customer` | Shows the proposed record and asks for approval. No record is written during this case. |
 

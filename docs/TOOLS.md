@@ -131,7 +131,7 @@ Registration details:
 - **Skill gating.** `registerAllTools` consults `isToolEnabled(toolName)`. If the tool's skill group is disabled by a deployment flag, registration is **skipped** (the tool is not exposed to MCP clients for that process).
 - **Direct tools.** Each operation is registered under its own name. The shared intent classifier checks host-signed requests in strict deployments.
 - **Write confirmation.** For most write tools (update/delete/batch skill groups and equivalents), the wrapper adds `confirmWrite` and, where relevant, `confirmCounterpartyExplicit` to the schema, and routes the first call through a preview-before-posting response. The underlying handler runs only after explicit confirmation. Email tools use their own `confirmSend` flow; bank-account create uses `confirmCreate`. Clearing the session activity log uses `confirmClear`. Support-report generation is read-only and requires no write confirmation.
-- **Generic helpers.** Most list/get/create/update/delete/batch tools are produced by helpers in `src/tools/general/` (`registerListTool`, `registerGetTool`, `registerSubresourceGetTool`, `registerRawCreateTool`, `registerRawUpdateTool`, `registerRawDeleteTool`, `registerRawBatchTool`). Payload normalisation lives in `payloads_tools.ts`.
+- **Generic helpers.** Most list/get/create/update/delete/batch tools are produced by helpers in `src/tools/general/` (`registerListTool`, `registerGetTool`, `registerSubresourceGetTool`, `registerRawCreateTool`, `registerRawUpdateTool`, `registerRawDeleteTool`, `registerRawBatchTool`). Payload normalisation lives in `payloads_tools.ts`. The stored bank details check lives in `stored_bank_details.ts`.
 
 ### Skill groups and deployment flags
 
@@ -333,6 +333,8 @@ Use readiness for overall setup health. Use `brc_check_transaction_settings` (an
 | `brc_get_supplier_opening_balance` | GET | `/v1/suppliers/{id}/openingBalance` | read |
 | `brc_list_supplier_op_bal_trans` | GET | `/v1/suppliers/{id}/openingBalanceList` | read |
 | `brc_list_supplier_account_trans` | GET | `/v1/suppliers/{id}/accountTrans` | read |
+
+`brc_check_stored_bank_details` checks the customer or supplier bank fields only. It returns totals, plus the ID, account code, name and types of detail held for each match. It never returns the stored values. A record is reported as not checked if Big Red Cloud does not return all of its bank fields. The check covers up to 10,000 records and returns an error, not a partial result, above that. It is not part of the Copilot catalogue.
 
 ### Products and sales reps
 
