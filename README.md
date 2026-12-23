@@ -63,7 +63,7 @@ Red is designed so that AI-driven access to accounting data stays controlled and
 - **Browser validation.** Company connection credentials submitted on the connection page are validated against Big Red Cloud before they are stored. Invalid or expired credentials are not saved. CSV and form errors are shown on the connection page.
 - **Credential invalidation.** Only confirmed authentication failures clear a stored company credential. Endpoint, validation, permission, timeout, and server failures are not treated as an expired API key.
 - **User-facing presentation.** Session IDs and other MCP diagnostics stay in tool results for the client. Assistants must not show internal connection metadata to normal users unless the user explicitly asks for technical details. Hosted `/mcp` does not use `connectionRef`.
-- **Configurable session duration.** How long connections last is controlled by `BRC_API_KEY_TTL_MINUTES`. User-facing wording (connection page, getting-started text, connection status) is derived from that value — not hardcoded.
+- **Configurable session duration.** How long connections last is controlled by `BRC_API_KEY_TTL_MINUTES`. User-facing wording (connection page, getting-started text, connection status) is derived from that value — not hardcoded. On hosted `/mcp`, each assistant's RED sign-in also ends 24 hours after approval, and the user then authorizes RED again.
 - **Explicit confirmation for writes.** Create, update, delete, and batch actions require an explicit confirmation flag after a preview before posting has been shown. Email tools require an explicit send confirmation after an email preview.
 - **Preview before posting.** The first call to a write tool returns a payload preview rather than performing the action. Nothing is written to Big Red Cloud until you confirm that same preview.
 - **Read and write are separated.** Read-only lookups are clearly distinct from actions that change data.
@@ -272,7 +272,7 @@ Hosted `/mcp` (ChatGPT, Claude and Mistral Vibe):
 
 1. Sign in with a Microsoft work or school account, or request a one-time email code and enter it on the RED sign-in page.
 2. Submit the company name and API key, or upload a CSV for up to five companies. The hosted service is self-service: a valid company API key plus explicit approval in the browser is enough. RED validates the API key before activation.
-3. Authorize RED for that AI assistant. Each assistant keeps its own company approval.
+3. Authorize RED for that AI assistant. The page shows the access the assistant asked for, normally read and write. Each assistant keeps its own company approval.
 4. On the hosted Big Red Cloud service, and on self-hosted deployments that turn verification on, send **Get my RED connection challenge** in that assistant, then enter the challenge on **Manage Companies**. The challenge lasts 5 minutes and allows 5 attempts. Copilot does not use this challenge.
 5. Return to the requesting AI platform.
 
@@ -280,7 +280,7 @@ Microsoft 365 Copilot uses Microsoft Entra sign-in. After you connect companies 
 
 Local stdio uses the local connection page for that process. Help tools on local stdio do not require a company connection.
 
-Old hosted connection links return HTTP 410. Everyone must reconnect for 2.0.0. OAuth grants retain the company authorizations you explicitly approved for that assistant. To include a newly linked or replaced company, authorize the client again. Use **Manage Companies** to disconnect company access.
+Old hosted connection links return HTTP 410. Connections made before 2.0.0 do not carry over, so those users must reconnect. If Claude connected with read-only access before 2.0.1, disconnect Red in Claude's connector settings, connect it again and approve write access. OAuth grants retain the company authorizations you explicitly approved for that assistant. To include a newly linked or replaced company, authorize the client again. Use **Manage Companies** to disconnect company access.
 
 Self-hosters choose company approval with `RED_COMPANY_APPROVAL_MODE`. The default is `manifest`. See [verified company onboarding](docs/red-verified-company-onboarding.md) for self-hosting settings.
 
@@ -306,7 +306,7 @@ Details for operators and developers: [docs/TELEMETRY.md](docs/TELEMETRY.md).
 Red exposes a focused set of MCP tools, grouped by domain. Exact tool names and their endpoint mappings live in the source code under `src/tools/` and are summarised for developers in [docs/TOOLS.md](docs/TOOLS.md).
 
 - **Company setup and readiness** — company setup configuration, financial year, processing settings, readiness checks, transaction date validation, and account-history document-type resolution.
-- **Customers and suppliers** — list/get/create/update/delete plus opening balances and account transactions.
+- **Customers and suppliers** — list/get/create/update/delete plus opening balances and account transactions. `brc_check_stored_bank_details` reports which customers or suppliers have bank details stored, and never returns the details.
 - **Products and sales reps** — list/get/create/update/delete and product types.
 - **Sales documents** — quotes, sales invoices, sales credit notes, and sales entries, including generated-reference variants and generating an invoice from a quote.
 - **Purchases and payments** — purchases, payments, cash payments, cash receipts, and bank accounts.
