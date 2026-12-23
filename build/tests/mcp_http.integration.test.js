@@ -22,7 +22,7 @@ test("public MCP requires OAuth at connection time and preserves Entra consent a
     const metadata = await fetch(base + "/.well-known/oauth-protected-resource/mcp");
     assert.equal(metadata.status, 200);
     assert.equal((await metadata.json()).resource, "https://red.example.test/mcp");
-    const challenge = 'Bearer resource_metadata="https://red.example.test/.well-known/oauth-protected-resource/mcp", scope="https://red.example.test/mcp/red.read"';
+    const challenge = 'Bearer resource_metadata="https://red.example.test/.well-known/oauth-protected-resource/mcp", scope="https://red.example.test/mcp/red.read https://red.example.test/mcp/red.write"';
     const jsonHeaders = { "content-type": "application/json", accept: "application/json, text/event-stream" };
     const initialize = await fetch(base + "/mcp", {
         method: "POST", headers: jsonHeaders,
@@ -66,7 +66,7 @@ test("public MCP requires OAuth at connection time and preserves Entra consent a
     });
     t.after(() => client.close());
     await client.connect(transport);
-    assert.equal(client.getServerVersion()?.version, "2.0.0");
+    assert.equal(client.getServerVersion()?.version, "2.0.1");
     const session = transport.sessionId;
     assert.ok(session);
     const unsignedList = await fetch(base + "/mcp", {

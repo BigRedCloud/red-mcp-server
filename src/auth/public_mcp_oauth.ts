@@ -288,7 +288,8 @@ export function registerPublicOAuthRoutes(
       return;
     }
     if (req.headers.authorization === undefined) {
-      res.setHeader("WWW-Authenticate", oauthChallenge(config, READ_SCOPE));
+      // Clients such as Claude request exactly the scopes named here, so ask for write access at sign-in.
+      res.setHeader("WWW-Authenticate", oauthChallenge(config, WRITE_SCOPE));
       res.sendStatus(401);
       return;
     }
@@ -296,7 +297,7 @@ export function registerPublicOAuthRoutes(
     try {
       identity = await verify(req.headers.authorization);
     } catch {
-      res.setHeader("WWW-Authenticate", oauthChallenge(config, READ_SCOPE, "invalid_token"));
+      res.setHeader("WWW-Authenticate", oauthChallenge(config, WRITE_SCOPE, "invalid_token"));
       res.sendStatus(401);
       return;
     }

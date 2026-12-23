@@ -74,7 +74,7 @@ test("management tool descriptor routes connection intents and stays out of norm
     assert.ok(COPILOT_INSTRUCTIONS.length < 1000);
     const normal = [];
     registerAllTools({ registerTool(name) { normal.push(name); }, registerResource() { }, registerPrompt() { } }, { profile: "full" });
-    assert.equal(normal.length, 157);
+    assert.equal(normal.length, 158);
     assert.equal(normal.includes(COMPANY_MANAGEMENT_TOOL), false);
     const registered = new Map();
     registerCopilotCompanyManagement({ registerTool(name, _config, handler) { registered.set(name, handler); } });

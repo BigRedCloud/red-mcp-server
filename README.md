@@ -39,6 +39,7 @@ By open-sourcing Red, we hope to encourage trust, community contributions, and w
 - Privacy-safe operational usage telemetry (platform, environment, tool name, connected-company count), separate from company access audit records — see [docs/TELEMETRY.md](docs/TELEMETRY.md)
 - Company readiness check (`brc_company_readiness_check`) for connected companies
 - Read-only Big Red Cloud lookups
+- Stored bank details check — reports which customers or suppliers have bank details stored, never the details themselves
 - Customer, supplier, product, sales rep, VAT, and analysis category tools
 - Sales quotes, invoices, credit notes, purchases, payments, and cash tools
 - Preview-before-posting confirmation flow for create, update, delete, and batch actions (email tools use an explicit send confirmation)
@@ -379,7 +380,6 @@ Help-resource indexes are supplied by the deployment operator. The repository in
 
 ## Known limitations
 
-- Claude may get read-only access when it first connects to hosted `/mcp`. See the known issue in [releases/2.0.0.md](releases/2.0.0.md) for how to get write access.
 - Some features depend on how the company is configured in Big Red Cloud.
 - Email sending and some bank write operations may require additional tenant configuration and may be disabled by deployment flags.
 - Generated-reference behaviour can depend on Big Red Cloud tenant settings, and some generated-document endpoints may apply the tenant's current transaction date. A date outside the current financial year is a warning, not an automatic refusal; the Big Red Cloud response is authoritative.

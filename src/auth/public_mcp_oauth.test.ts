@@ -162,7 +162,7 @@ test("pending MCP grants can discover and use only connection verification opera
   const tools = (listed.body as { result: { tools: Tool[] } }).result.tools;
   if (redServerConfig.allowReadSkills && !redServerConfig.allowDevMode) {
     const groups = [redServerConfig.allowUpdateSkills, redServerConfig.allowDeleteSkills, redServerConfig.allowEmailSkills, redServerConfig.allowBatchSkills];
-    if (groups.every(Boolean)) assert.equal(tools.length, 160);
+    if (groups.every(Boolean)) assert.equal(tools.length, 161);
     if (groups.every(enabled => !enabled)) assert.equal(tools.length, 87);
   }
   const companyTool = tools.find(tool => tool.name === "brc_list_company_contexts");
@@ -356,8 +356,9 @@ test("HTTP requires OAuth before creating or using an owner-bound MCP session", 
     const result = await call("POST", invalid, initialize);
     assert.equal(result.status, 401);
     assert.match(result.headers.get("WWW-Authenticate")!, /resource_metadata="https:\/\/red\.example\.test\/\.well-known\/oauth-protected-resource\/mcp".*error="invalid_token"/);
+    assert.match(result.headers.get("WWW-Authenticate")!, /scope="https:\/\/red\.example\.test\/mcp\/red\.read https:\/\/red\.example\.test\/mcp\/red\.write"/);
   }
-  const challenge = 'Bearer resource_metadata="https://red.example.test/.well-known/oauth-protected-resource/mcp", scope="https://red.example.test/mcp/red.read"';
+  const challenge = 'Bearer resource_metadata="https://red.example.test/.well-known/oauth-protected-resource/mcp", scope="https://red.example.test/mcp/red.read https://red.example.test/mcp/red.write"';
   const list = { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} };
   for (const body of [initialize, list]) {
     const unsigned = await call("POST", undefined, body);
@@ -924,7 +925,7 @@ test("hosted catalogue advertises mixed auth and anonymous tools avoid the owner
     const { tools } = await client.listTools();
     assert.match(client.getInstructions() ?? "", /call brc_manage_company_connections, share its hosted URL and relevant reconnect guidance, then stop/);
     assert.match(client.getInstructions() ?? "", /Only check company status if the user separately asks for it/);
-    assert.equal(tools.length, 158);
+    assert.equal(tools.length, 159);
     assert.equal(tools.some(tool => tool.name === "brc_connection_challenge" || tool.name === "brc_connection_verification_status"), false);
     const statementPreview = tools.find(tool => tool.name === "brc_preview_email_statement");
     assert.ok(statementPreview);

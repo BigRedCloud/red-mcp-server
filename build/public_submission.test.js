@@ -49,7 +49,7 @@ test("review catalogue advertises direct workflows, explicit schemas and help", 
         const { tools } = await client.listTools();
         assertPurchaseCatalogue(tools);
         const catalogue = new Map(tools.map(tool => [tool.name, tool]));
-        assert.equal(catalogue.size, 157);
+        assert.equal(catalogue.size, 158);
         assert.equal(catalogue.size, tools.length);
         assert.ok(catalogue.has("brc_list_customers"));
         assert.ok(catalogue.has("brc_red_help"));
@@ -129,7 +129,7 @@ test("Copilot catalogues expose purchase reads without purchase writes", async (
         }
     }
 });
-test("hosted /mcp advertises 158 direct tools with closed schemas and minimized inputs", async () => {
+test("hosted /mcp advertises 159 direct tools with closed schemas and minimized inputs", async () => {
     const server = createBrcMcpServer();
     registerAllTools(server, { profile: "full", hosted: true });
     const client = new Client({ name: "hosted-submission-audit", version: "1" });
@@ -141,8 +141,8 @@ test("hosted /mcp advertises 158 direct tools with closed schemas and minimized 
         assertPurchaseCatalogue(tools);
         const catalogue = new Map(tools.map(tool => [tool.name, tool]));
         assert.equal(nextCursor, undefined);
-        assert.equal(tools.length, 158);
-        assert.equal(catalogue.size, 158);
+        assert.equal(tools.length, 159);
+        assert.equal(catalogue.size, 159);
         assert.ok(catalogue.has("brc_manage_company_connections"));
         assert.equal(catalogue.has("brc_route_request"), false);
         assert.equal((await client.callTool({ name: "brc_route_request", arguments: { message: "list suppliers" } })).isError, true);

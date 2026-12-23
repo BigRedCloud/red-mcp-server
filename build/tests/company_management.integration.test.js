@@ -27,7 +27,7 @@ test("company management is owner-scoped, confirmed, and leaves normal MCP uncha
     const redToken = await fixture.oauthToken(base);
     const normal = await client("/mcp", redToken);
     const normalNames = (await normal.listTools()).tools.map(tool => tool.name);
-    assert.equal(normalNames.length, 158);
+    assert.equal(normalNames.length, 159);
     assert.equal(normalNames.includes("get_company_management_link"), false);
     const copilot = await client("/mcp/copilot", await fixture.token());
     const other = await client("/mcp/copilot", await fixture.token(TEST_OTHER));

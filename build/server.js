@@ -4,7 +4,7 @@ import { getMaxBatchItems, redServerConfig } from "./config/server_config.js";
 export function createBrcMcpServer(instructions) {
     return new McpServer({
         name: "Red",
-        version: "2.0.0",
+        version: "2.0.1",
     }, {
         instructions: instructions ?? getBrcMcpServerInstructions(getMaxBatchItems(), redServerConfig.allowDevMode),
     });

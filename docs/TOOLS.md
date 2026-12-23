@@ -326,6 +326,7 @@ Use readiness for overall setup health. Use `brc_check_transaction_settings` (an
 | `brc_list_customer_quotes` | GET | `/v1/customers/{id}/quotes` | read |
 | `brc_list_suppliers` | GET | `/v1/suppliers` | read |
 | `brc_get_supplier` | GET | `/v1/suppliers/{id}` | read |
+| `brc_check_stored_bank_details` | GET | `/v1/customers` or `/v1/suppliers` | read; reports which records hold bank details, never the values |
 | `brc_create_supplier` | POST | `/v1/suppliers` | create |
 | `brc_update_supplier` | PUT | `/v1/suppliers/{id}` | update |
 | `brc_delete_supplier` | DELETE | `/v1/suppliers/{id}` | delete |
