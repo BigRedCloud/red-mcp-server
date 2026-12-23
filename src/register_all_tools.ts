@@ -18,6 +18,7 @@ import { registerCustomerTools } from "./tools/customer_tools.js";
 import { registerDeploymentTools } from "./tools/setup/deployment_tools.js";
 import { registerBatchTools } from "./tools/general/batch_tools.js";
 import { registerTools } from "./tools/general/list_tools.js";
+import { registerStoredBankDetailsTool } from "./tools/general/stored_bank_details.js";
 import { registerNominalReportTools } from "./tools/journals/nominal_report_tools.js";
 import { registerProductTools } from "./tools/product_tools.js";
 import { registerPurchaseTools } from "./tools/purchases/purchases_tools.js";
@@ -281,6 +282,7 @@ export function registerAllTools(
   registerCompanySetupTools(filteredServer);
   registerCustomerTools(filteredServer);
   registerSupplierTools(filteredServer);
+  registerStoredBankDetailsTool(filteredServer);
   registerPurchaseTools(filteredServer);
   registerSalesEntryInvoiceTools(filteredServer);
   registerQuoteTools(filteredServer);

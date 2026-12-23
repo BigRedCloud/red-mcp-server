@@ -99,6 +99,9 @@ function register(family, names, project) {
 }
 register("Counterparty list", "list_customers list_customers_without_dormant list_suppliers", list(fields(account)));
 register("Counterparty detail", "get_customer get_supplier", detail(counterpartyCore));
+register("Stored bank details check", "check_stored_bank_details", fields("companyName recordType checkedCount withBankDetailsCount withoutBankDetailsCount notCheckedCount complete page hasMore message", {
+    records: rows(fields("id code name hasBankDetails", { detailTypes: strings })),
+}));
 register("Document list", "list_sales_invoices list_sales_entries list_sales_credit_notes list_purchases list_cash_receipts list_cash_payments list_payments list_quotes list_customer_quotes list_sales", list(fields(transaction)));
 register("Document detail", "get_sales_invoice get_sales_entry get_sales_credit_note get_purchase get_cash_receipt get_cash_payment get_payment get_quote", detail(document));
 register("Account transactions", "list_customer_account_trans list_supplier_account_trans list_customer_op_bal_trans list_supplier_op_bal_trans", list(fields(`${transaction} debit credit balance`)));

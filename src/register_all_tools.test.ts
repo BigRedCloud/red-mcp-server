@@ -197,11 +197,11 @@ test("adding brc_find_help_resources does not reduce registered enabled tools un
   assert.ok(registeredTools.has("brc_get_help_resource_details"));
   assert.ok(registeredTools.has("brc_generate_support_report"));
   assert.ok(registeredTools.has("brc_resolve_book_transaction_type"));
-  assert.equal(enabledToolCount, 157);
+  assert.equal(enabledToolCount, 158);
 });
 
 test("every registered production tool has all three explicit safety hints", () => {
-  assert.equal(registeredTools.size, 157);
+  assert.equal(registeredTools.size, 158);
   for (const [name, tool] of registeredTools) {
     assert.equal(typeof tool.annotations.readOnlyHint, "boolean", name);
     assert.equal(typeof tool.annotations.openWorldHint, "boolean", name);
@@ -210,7 +210,7 @@ test("every registered production tool has all three explicit safety hints", () 
 });
 
 test("every registered production tool has a non-empty unique human-readable title", () => {
-  assert.equal(registeredTools.size, 157);
+  assert.equal(registeredTools.size, 158);
   const titles = new Set<string>();
   for (const [name, tool] of registeredTools) {
     assert.equal(tool.title, tool.title.trim(), name);
@@ -243,7 +243,7 @@ test("operator-only tools stay out of the public catalogue in development mode",
   try {
     redServerConfig.allowDevMode = true;
     const developmentTools = captureRegisteredTools();
-    assert.equal(developmentTools.size, 157);
+    assert.equal(developmentTools.size, 158);
     for (const name of [
       "brc_get_dev_mode_details",
       "brc_dev_diagnose_company_processing_settings",
@@ -330,7 +330,7 @@ test("real MCP tools/list serializes titles inside annotations for representativ
     await mcpServer.connect(serverTransport);
     await client.connect(clientTransport);
     const response = await client.listTools();
-    assert.equal(response.tools.length, 157);
+    assert.equal(response.tools.length, 158);
 
     const representativeNames = [
       "brc_list_customers",
@@ -381,8 +381,8 @@ test("real production tools/list emits policy-neutral factual descriptions", asy
     await mcpServer.connect(serverTransport);
     await client.connect(clientTransport);
     const response = await client.listTools();
-    assert.equal(response.tools.length, 157);
-    assert.equal(new Set(response.tools.map((tool) => tool.name)).size, 157);
+    assert.equal(response.tools.length, 158);
+    assert.equal(new Set(response.tools.map((tool) => tool.name)).size, 158);
 
     for (const tool of response.tools) {
       const description = tool.description ?? "";
@@ -497,7 +497,7 @@ test("Claude catalogue omits redundant getting_started and company_options tools
   assert.ok(registeredTools.has("brc_find_help_resources"));
   assert.ok(registeredTools.has("brc_resolve_book_transaction_type"));
   assert.ok(registeredTools.has("brc_generate_support_report"));
-  assert.equal(enabledToolCount, 157);
+  assert.equal(enabledToolCount, 158);
 });
 
 function deferredSearchScore(description: string, query: string): number {

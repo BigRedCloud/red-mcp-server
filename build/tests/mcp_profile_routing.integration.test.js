@@ -33,8 +33,8 @@ test("HTTP MCP paths expose isolated normal and read-only Copilot catalogues", a
     const fullNames = fullResponse.tools.map((tool) => tool.name).sort();
     const diagnosticNames = diagnosticResponse.tools.map((tool) => tool.name).sort();
     const routeToolName = "brc_route_request";
-    assert.equal(fullNames.length, 158);
-    assert.equal(new Set(fullNames).size, 158);
+    assert.equal(fullNames.length, 159);
+    assert.equal(new Set(fullNames).size, 159);
     assert.equal(fullClient.getInstructions(), getHostedBrcMcpServerInstructions());
     const instructions = diagnosticClient.getInstructions();
     assert.equal(instructions, COPILOT_INSTRUCTIONS);

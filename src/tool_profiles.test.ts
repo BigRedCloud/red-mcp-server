@@ -60,8 +60,8 @@ test("full, default, and Copilot profiles expose the expected descriptors", asyn
   const fullTools = await listRegisteredTools("full");
   const copilotTools = await listRegisteredTools("copilot");
 
-  assert.equal(defaultTools.length, 157);
-  assert.equal(fullTools.length, 157);
+  assert.equal(defaultTools.length, 158);
+  assert.equal(fullTools.length, 158);
   assert.equal(copilotTools.length, 17);
   assert.deepEqual(fullTools, defaultTools, "explicit full profile must not change descriptors");
 
@@ -123,7 +123,7 @@ test("Copilot Read Only exposes the audited 80-tool catalogue without changing d
   const copilotTools = await listRegisteredTools("copilot");
   const copilotReadOnlyTools = await listRegisteredTools("copilot-read-only");
 
-  assert.equal(fullTools.length, 157);
+  assert.equal(fullTools.length, 158);
   assert.equal(copilotTools.length, 17);
   assert.equal(COPILOT_READ_ONLY_TOOL_ALLOWLIST.length, 80);
   assert.equal(copilotReadOnlyTools.length, 80);
@@ -134,8 +134,8 @@ test("Copilot Read Only exposes the audited 80-tool catalogue without changing d
     .digest("hex");
   assert.equal(
     auditedCatalogueHash,
-    "1a59973f997802150bbf1a5c6a7f5f65bf643b628980952d8f3cfedb7d6ca75f",
-    "the 157-tool production catalogue changed; revisit the tool catalogue audit",
+    "9e77ebd2e3255c67efd896dcd2c5a191c7fddc7d32d477856a427f73d0710f67",
+    "the 158-tool production catalogue changed; revisit the tool catalogue audit",
   );
 
   const expectedNames: string[] = [...COPILOT_READ_ONLY_TOOL_ALLOWLIST].sort();
